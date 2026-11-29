@@ -124,3 +124,16 @@ test('passage: a finished head is not rendered beside the quotes again', () => {
   assert.match(text, /\[当前的用户意图（压缩后）\] - u2/)
   assert.doesNotMatch(text, /User requirements/)
 })
+
+test('passage: the newest request is restated above the derived head', () => {
+  const text = renderPassage({
+    headText: '[当前的用户意图（压缩后）] - u3\nheadline: 导出 CSV',
+    latestControl: '导出 CSV 并且保留表头',
+    latestNumber: 3,
+    control: [], ledger: [], index: [], values: [], receipts: [], budget: 100000,
+  })
+  // The instruction comes first and the reading of it second, so the bracket is
+  // visibly derived from something already on the page.
+  assert.match(text, /^Latest request \(u3\): "导出 CSV 并且保留表头"/)
+  assert.ok(text.indexOf('Latest request') < text.indexOf('[当前的用户意图'))
+})

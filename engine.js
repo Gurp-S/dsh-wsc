@@ -1538,7 +1538,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       : ''
     const latestControlText = settings.passageLatest === false
       ? ''
-      : ((commandMode ? allControls.at(-1) : control.at(-1)) ?? '')
+      : ((commandMode || headMode ? allControls.at(-1) : control.at(-1)) ?? '')
     const passage = renderPassage({
       control: commandMode || headMode ? [] : control,
       commandState: commandBlock,
@@ -1548,6 +1548,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // for the rest. Rendering quotes independently of this would give the file
       // two copies of the same request.
       headText: head?.text ?? '',
+      latestNumber: latestControlNo,
       // Keep requirement numbers stable when quotes are cut, so a state line
       // like "req#30" still names the same request on display.
       controlNumbers: commandMode ? [] : windowed.indices.map((index) => index + 1),
