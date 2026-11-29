@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { buildReduceInput, parseReduce, REDUCE_PROMPT } from '../lib/reduce.js'
+
+const controls = [
+  { text: 'Add retries to src/report.js', seq: 10 },
+  { text: 'Run npm test and report', seq: 88 },
+]
+const entries = [
+  { key: 'src/report.js#retries', text: 'src/report.js: retries = 3', status: 'active' },
+  { key: 'src/report.js#timeout', text: 'src/report.js: timeout = 900', status: 'active' },
+]
+const receipts = [
+  { edit: 3, editSeq: 40, path: 'src/report.js', check: 5, checkSeq: 42, command: 'npm test', summary: { kind: 'summary', pass: 5, fail: 0 }, result: 'pass 5' },
+]
+
+test('reduce: the input lists requests, relations and receipts', () => {
+  const text = buildReduceInput({ controls, entries, receipts })
+  assert.match(text, /u1: Add retries to src\/report\.js/)
+  assert.match(text, /u2: Run npm test and report/)
+  assert.match(text, /src\/report\.js#retries \| src\/report\.js: retries = 3/)
+  assert.match(text, /edit #3 src\/report\.js; check #5 npm test -> 5 pass \/ 0 fail/)
+})
+
+test('reduce: a relation the ledger superseded is marked', () => {
+  const text = buildReduceInput({
+    controls,
+    entries: [{ key: 'a#b', text: 'old', status: 'archived' }],
+    receipts: [],
+  })
+  assert.match(text, /a#b \[superseded\]/)
+})
+
+test('reduce: the answer is bounded to real requests and real keys', () => {
+  const parsed = parseReduce(JSON.stringify({
+    done: [{ req: 1, why: 'retries added and npm test passed', check: 5 }, { req: 99, why: 'invented' }],
+    open: [{ req: 2, why: 'test not rerun after the edit' }],
+    next: [{ text: 'rerun npm test', req: 2 }],
+    keep: ['src/report.js#retries', 'not-a-key'],
+  }), { controlCount: 2, keys: new Set(['src/report.js#retries']) })
+  assert.deepEqual(parsed.done, ['req#1; retries added and npm test passed (check #5)'])
+  assert.deepEqual(parsed.open, ['req#2; test not rerun after the edit'])
+  assert.deepEqual(parsed.next, ['rerun npm test'])
+  assert.deepEqual(parsed.keep, ['src/report.js#retries'])
+  assert.equal(parsed.nextState, '')
+})
+
+test('reduce: an explicit no-action verdict survives an empty next', () => {
+  const parsed = parseReduce(JSON.stringify({ done: [], open: [], next: [], nextState: 'none' }),
+    { controlCount: 2, keys: new Set() })
+  assert.equal(parsed.nextState, 'none')
+  assert.equal(parsed.next.length, 0)
+})
+
+test('reduce: a repeated request is reported once', () => {
+  const parsed = parseReduce(JSON.stringify({
+    done: [{ req: 1, why: 'a', check: 5 }],
+    open: [{ req: 1, why: 'b' }],
+  }), { controlCount: 2, keys: new Set() })
+  assert.equal(parsed.done.length, 1)
+  assert.equal(parsed.open.length, 0, 'the same request cannot be both done and open')
+})
+
+test('reduce: prose around the object is tolerated, non-JSON is not', () => {
+  const wrapped = parseReduce('here you go:\n{"done":[],"open":[],"next":[],"nextState":"unknown"}\nthanks',
+    { controlCount: 2, keys: new Set() })
+  assert.equal(wrapped.nextState, 'unknown')
+  assert.equal(parseReduce('no json here', { controlCount: 2, keys: new Set() }), null)
+})
+
+test('reduce: a failed check is named as the reason it is not done', () => {
+  // The prompt must say a failed or aborted check is not verification; that is
+  // the distinction the projection kept losing.
+  assert.match(REDUCE_PROMPT, /errored, was aborted, or reported failures is NOT verification/)
+})

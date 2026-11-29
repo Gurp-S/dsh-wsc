@@ -98,7 +98,7 @@ test('command-state: a historical edit with a later check proves completion over
 
 test('command-state: the ledger cap keeps high rank and newest entries', () => {
   const ledger = [
-    { id: 'a', kind: 'constraint', text: 'keep the output format', status: 'active', seq: 1 },
+    { id: 'a', kind: 'constraint', key: 'output#format', text: 'keep the output format', status: 'active', seq: 1 },
     ...Array.from({ length: 40 }, (_, index) => ({
       id: `f${index}`, kind: 'fact', text: `old fact number ${index} about a file`, status: 'active', seq: 10 + index,
     })),
@@ -106,7 +106,8 @@ test('command-state: the ledger cap keeps high rank and newest entries', () => {
   ]
   const capped = capLedger(ledger, 600)
   assert.ok(capped.omitted > 0)
-  assert.ok(capped.entries.some((entry) => entry.kind === 'constraint'))
+  // A relation that declares its key outranks unkeyed rows; kind alone does not.
+  assert.ok(capped.entries.some((entry) => entry.id === 'a'))
   assert.ok(capped.entries.some((entry) => entry.seq === 99))
   assert.ok(!capped.entries.some((entry) => entry.seq === 10))
 })

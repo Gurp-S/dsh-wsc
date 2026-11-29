@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  capLedger, indexText, ledgerSentences, nextText, receiptsText, renderPassage, stateText, valuesText, windowControl,
+  capLedger, expandRates, indexText, ledgerSentences, nextText, receiptsText, renderPassage, stateText, valuesText, windowControl,
 } from '../lib/passage.js'
 import { historyIndex } from '../lib/evidence-index.js'
 
@@ -97,7 +97,9 @@ test('passage: trimming drops the index before the ledger, and keeps one entry',
   const ledger = [entry('fact', 'x'.repeat(200), 1), entry('constraint', 'keep this', 2)]
   const index = [{ key: 'E1', label: `edit ${'y'.repeat(300)}`, kind: 'edit', terms: [], text: '', seq: 3 }]
   const text = renderPassage({ control: ['do it'], ledger, index, budget: 400 })
-  assert.ok(!text.includes('Evidence index'), 'index gave up its slot first')
+  assert.ok(!text.includes('Evidence index (fetch by key)'), 'index gave up its slot first')
+  // ...and says so: a section the budget emptied must not vanish silently.
+  assert.match(text, /Evidence index omitted: 1 sources archived by the budget/)
   assert.ok(text.includes('Constraint: keep this.'))
   const tiny = renderPassage({ control: [], ledger, budget: 10 })
   assert.equal(tiny, 'Ledger (current): Constraint: keep this. 1 more removed to fit the checkpoint budget.')
@@ -107,7 +109,9 @@ test('passage: the ledger keeps one entry even when the cap admits none', () => 
   const ledger = [entry('constraint', `keep this ${'z'.repeat(80)}`, 1), entry('fact', 'tail fact', 2)]
   const floored = capLedger(ledger, 10, { valueFirst: true })
   assert.equal(floored.entries.length, 1)
-  assert.match(floored.entries[0].text, /^keep this/)
+  // Ordering is recency plus a declared key, not a kind table: the newest
+  // unkeyed entry keeps the floor slot.
+  assert.match(floored.entries[0].text, /tail fact/)
   assert.equal(floored.omitted, 1)
   const unfloored = capLedger(ledger, 10, { valueFirst: true, floor: false })
   assert.equal(unfloored.entries.length, 0)
@@ -259,4 +263,37 @@ test('checks: files sharing one check are grouped into one sentence', () => {
   ])
   assert.match(text, /check #11 \(node --test → ok\) covers a\.js \(edit #10\), b\.js \(edit #12\)\./)
   assert.match(text, /c\.js was edited at #13 and no later check covers it\./)
+})
+
+test('passage: only values a ledger row states are rendered, and as key pointers', () => {
+  const ledger = [entry('fact', 'MAX_LINES = 24 caps the rows a bundle keeps', 1)]
+  const values = [
+    { key: 'V1', label: 'src/a.js: MAX_LINES = 24', text: 'MAX_LINES = 24', terms: [], seq: 7 },
+    { key: 'V2', label: 'src/b.js: TIMEOUT = 900', text: 'TIMEOUT = 900', terms: [], seq: 9 },
+  ]
+  const text = renderPassage({ control: [], ledger, values, budget: 4096 })
+  assert.match(text, /\[V1\] read_evidence #7/)
+  assert.ok(!text.includes('[V2]'), 'an unreferenced value is not addressable')
+  assert.match(text, /1 values not referenced by any relation archived/)
+})
+
+test('passage: an ambiguous pass rate is expanded when the scored count is known', () => {
+  const rows = [
+    { text: 'csm public: 769/809 direct questions scored' },
+    { text: 'csm-state-v1 pass: 317/809 vs 288/809 baseline' },
+  ]
+  const out = expandRates(rows)
+  // The row that states the scored count is itself the boundary, not a rate.
+  assert.equal(out[0].text, 'csm public: 769/809 direct questions scored')
+  assert.equal(out[1].text, 'csm-state-v1 pass: 317/769/809 vs 288/769/809 baseline')
+})
+
+test('passage: a rate with a different population is left alone', () => {
+  const rows = [
+    { text: 'host pair: 5/5 both arms' },
+    { text: 'board: 12/40 answered' },
+  ]
+  const out = expandRates(rows)
+  assert.equal(out[0].text, 'host pair: 5/5 both arms')
+  assert.equal(out[1].text, 'board: 12/40 answered')
 })

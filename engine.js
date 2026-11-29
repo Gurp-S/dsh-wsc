@@ -32,26 +32,29 @@ import { UnderstandingStore } from './lib/understanding.js'
 import { currentEntries } from './lib/state-view.js'
 import { stateDelta } from './lib/state-delta.js'
 import { prepareContinuity } from './lib/continuity.js'
-import { regionRows, regionValueRows, termsOf } from './lib/values.js'
+import { regionRows, regionValueRows, setWorkspaceRoot, termsOf } from './lib/values.js'
 import { errorContextOf, errorPinOf } from './lib/error-pin.js'
 import { categorizeState } from './lib/state-categories.js'
 import { planTextsOf, progressRows, renderProgress } from './lib/progress.js'
 import { applyModelNext } from './lib/next-model.js'
+import { buildReduceInput, parseReduce, REDUCE_PROMPT } from './lib/reduce.js'
 import { cleanEntryText, denoiseLedger } from './lib/ledger-denoise.js'
 import {
   asCheckpointState, engineState, goalObjective, receiptsFromRows, recentChanges, recentReceipts,
+  significantTerms,
 } from './lib/state.js'
 import { historyIndex, indexSourceCount } from './lib/evidence-index.js'
 import { renderPassage, windowControl, omittedTopicCounts } from './lib/passage.js'
 import { scopeLedger } from './lib/ledger-scope.js'
 import { capacityWindow } from './lib/window.js'
 import { requirementBoard, requirementBoardText } from './lib/requirement-board.js'
+import { buildHead } from './lib/user-history.js'
 import { classifyCommands, renderCommandState } from './lib/command-state.js'
 import { buildWorkingSet } from './lib/workingset.js'
 import { buildWorkingSet as buildWorkingSetV2 } from './lib/workingset-v2.js'
 import { checkpointBudget } from './lib/checkpoint-budget.js'
 import {
-  LedgerJournal, runExtraction, runExtractionOnce, segmentMessages, numberedSegment,
+  LedgerJournal, runExtraction, runExtractionOnce, runSinglePass, segmentMessages, numberedSegment,
 } from './lib/nosig.js'
 import { Cooldown } from './lib/cooldown.js'
 import { writeStatus } from './lib/status.js'
@@ -178,6 +181,25 @@ const dedupeValues = (values, ledger) => {
  * carries one. Extraction used to paraphrase errors without the line number.
  */
 const safeSessionId = (value) => String(value ?? 'session').replace(/[^A-Za-z0-9._-]/g, '_')
+
+/**
+ * Requests whose exact wording can still change the next action.
+ *
+ * A request that is open may be fifteen rounds old and still needs its own
+ * words: "对所有修改点都执行修改" loses its scope the moment it is paraphrased.
+ * Recency is not a proxy for activity.
+ *
+ * @param {{ open?: string[], unknown?: string[] }} state
+ * @returns {Set<number>}
+ */
+const openRequestIds = (state) => {
+  const ids = new Set()
+  for (const row of [...(state?.open ?? []), ...(state?.unknown ?? [])]) {
+    const match = /^req#(\d+)/.exec(String(row))
+    if (match !== null) ids.add(Number(match[1]))
+  }
+  return ids
+}
 
 /**
  * Control messages quoted verbatim, in region order.
@@ -1019,16 +1041,6 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     }
 
     const messages = input.messages.filter((message) => message.role !== 'system')
-    // User messages get a stable ordinal inside this compaction so the model
-    // can attribute a next action to one; goal rounds carry no number.
-    const userNumbers = new Map()
-    let userCount = 0
-    for (const message of messages) {
-      if (message.role !== 'user' || message.source?.kind === 'goal') continue
-      if (toolResultOf(message) !== undefined) continue
-      userCount += 1
-      userNumbers.set(message, userCount)
-    }
     const { sourceBytes, budget } = checkpointBudget(messages, { payload: settings.payload })
 
     const header = agent.session.requestHeader()?.config
@@ -1038,14 +1050,51 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const journal = new LedgerJournal(
       join(home, 'wsc', 'nosig', `${safeSessionId(agent.session.id)}.jsonl`),
     ).load()
+    // Path classification belongs to the session's workspace. A one-shot runner
+    // started from another directory used to classify every absolute path as
+    // foreign and empty the index.
+    setWorkspaceRoot(agent.session.cwd ?? process.cwd())
+    // One request-id space for the whole checkpoint. The extractor labels a user
+    // message with its control ordinal, so `covers` / `serves` / `next.user` and
+    // the state projection's `req#N` all name the same request.
+    //
+    // The previous counter numbered every user-role message, including compact
+    // checkpoints and injected runtime context, so the labels ran to 37 while
+    // the state had 17 controls and no declaration could ever match.
+    const controlEntriesNow = controlEntries(rows, continuity, journal)
+    const controlIndexOf = new Map(controlEntriesNow.map((entry, index) => [entry.text, index + 1]))
+    const userNumbers = new Map()
+    let latestControlNo = 0
+    for (const message of messages) {
+      if (message.role !== 'user' || message.source?.kind === 'goal') continue
+      if (toolResultOf(message) !== undefined) continue
+      const label = projectMessageText(message).trim()
+      const number = controlIndexOf.get(label)
+      // An injected user-role message is not a request; leaving it unlabelled
+      // keeps the ordinals dense and aligned with the control list.
+      if (number === undefined) continue
+      userNumbers.set(message, number)
+      latestControlNo = number
+    }
 
     const telemetry = { segments: 0, accepted: 0, rejected: 0, gaps: 0, mode: settings.nosigVerification }
-    const extractionUsage = { calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }
+    // `attempts` counts every request the extraction sent, including the ones
+    // that never reached a stop finish (truncated, transport, non-JSON). Those
+    // requests cost wall clock and money, so a cost audit that only reads
+    // `calls` under-reports the pass. `failed` is the subset that produced no
+    // answer at all; `calls` stays "answers we could parse".
+    const extractionUsage = {
+      calls: 0, attempts: 0, failed: 0,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
+    }
     const gaps = []
     const statusProgress = { done: 0, total: 0 }
     // Model-written next rows live on the extraction result, which is built
     // inside the provider branch but consumed by the state assembly below.
     let extraction = null
+    // The reduce stage's handoff, when enabled. Declared here because it is
+    // produced inside the provider branch and consumed by the state assembly.
+    let reduceResult = null
     if (journal.storage.readFailed) {
       // The prior ledger could not be read; carry on with this region only and
       // say so, since the checkpoint no longer reflects earlier rounds.
@@ -1058,10 +1107,25 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // The Python reference extracts the whole region in one request. The
       // request is bounded by the model window, so a region too large to read
       // in one pass still falls back to ordered segments.
-      const singlePass = byteLength(numberedSegment(messages).text) <= NOSIG_SINGLE_MAX_BYTES
+      // One call is the default. The segmented pass is a fallback for a region
+      // the window cannot hold, not the normal path: sixty calls for one handoff
+      // was the cost problem, not a property of the task.
+      const singleLimit = Number.isInteger(settings.nosigSinglePassMaxBytes)
+        && settings.nosigSinglePassMaxBytes > 0
+        ? settings.nosigSinglePassMaxBytes
+        : NOSIG_SINGLE_MAX_BYTES
+      const singleBytes = byteLength(numberedSegment(messages).text)
+      const singlePass = settings.nosigSinglePass !== false && singleBytes <= singleLimit
+      // Recorded on telemetry rather than printed: whether the pass ran in one
+      // call or fell back is a cost fact worth keeping with the compaction.
+      telemetry.single = {
+        bytes: singleBytes,
+        limit: singleLimit,
+        enabled: settings.nosigSinglePass !== false,
+        pass: singlePass,
+      }
       const segments = singlePass ? [messages] : segmentMessages(messages, { maxBytes: settings.nosigSegmentBytes })
       statusProgress.total = singlePass ? 1 : segments.length
-      const run = singlePass ? runExtractionOnce : runExtraction
       const regionTokens = selectedRange.getStore()?.tokens
       // Backoff is spent inside the compaction pre-step, so it shares the
       // caller's cancellation and stays inside one bounded budget.
@@ -1082,12 +1146,109 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         }, ms)
         signal?.addEventListener('abort', onAbort, { once: true })
       })
-      extraction = await run(singlePass ? messages : segments, journal, {
+      // One request path for both stages. The effort is what separates them: a
+      // per-segment摘录 does not need to reason, and paying reasoning tokens
+      // sixty times is the whole cost problem. The reduce stage keeps the
+      // default effort because it is the only call that has to judge.
+      const callLedger = async (blocks, budget, effort) => {
+        if (signal?.aborted === true) throw new LlmError('wsc nosig request aborted', 'ABORTED')
+        // Every request is counted before it starts: a truncated or failed
+        // answer still spent a round trip, and hiding it made the pass look
+        // 15% cheaper than it was.
+        extractionUsage.attempts += 1
+        const assembler = new BlockAssembler()
+        const recordUsage = () => {
+          for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens']) {
+            const value = assembler.usage?.[key]
+            if (Number.isFinite(value) && value > 0) extractionUsage[key] += value
+          }
+        }
+        const effortValue = typeof effort === 'string' ? effort : settings.nosigReasoningEffort
+        // The provider rejects an unknown effort before sending, which fails
+        // every segment at once. An unrecognised value is dropped instead, so
+        // the request falls back to the provider default.
+        const allowedEffort = ['off', 'low', 'high', 'max'].includes(effortValue) ? effortValue : ''
+        try {
+          for await (const chunk of this.ctx.llm.stream({
+            provider,
+            model,
+            messages: [{ role: 'user', content: blocks }],
+            maxTokens: budget?.maxTokens ?? settings.nosigMaxTokens,
+            sessionId: agent.session.id,
+            purpose: 'compaction',
+            ...(allowedEffort ? { reasoningEffort: allowedEffort } : {}),
+            ...(signal === undefined ? {} : { signal }),
+          })) assembler.push(chunk)
+        } catch (error) {
+          // Cancellation is authoritative: the caller stopped the turn, so
+          // the whole compression must fail rather than publish a partial one.
+          if (signal?.aborted === true || error?.code === 'ABORTED') throw error
+          extractionUsage.failed += 1
+          recordUsage()
+          const detail = error instanceof Error ? error.message : String(error ?? '')
+          const failed = new Error(`wsc nosig request failed`
+            + `${detail ? `: ${detail.slice(0, 160)}` : ''}`, { cause: error })
+          failed.retryable = retryableFinish(error?.code, detail)
+          throw failed
+        }
+        if (assembler.finish?.kind !== 'stop') {
+          const finish = assembler.finish?.kind ?? 'unknown'
+          const failure = assembler.finish?.failure
+          const detail = failure?.message ?? assembler.finish?.error?.message ?? ''
+          if (signal?.aborted === true || finish === 'aborted' || failure?.code === 'ABORTED') {
+            throw new LlmError('wsc nosig request aborted', 'ABORTED', {
+              cause: assembler.finish?.error,
+            })
+          }
+          extractionUsage.failed += 1
+          recordUsage()
+          const failed = new Error(`wsc nosig extraction did not finish (${finish}`
+            + `${detail ? `: ${String(detail).slice(0, 120)}` : ''})`)
+          // Rate-limit/server/timeout outcomes are retryable; auth, request,
+          // filter, context-length and abort outcomes are final.
+          failed.retryable = retryableFinish(failure?.code, detail)
+          throw failed
+        }
+        extractionUsage.calls += 1
+        recordUsage()
+        return assembler.blocks()
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text)
+          .join('')
+      }
+      // One call is the normal path; the segmented pass is the fallback for a
+      // region the window cannot hold, or for an answer that produced nothing.
+      const dispatch = async (options) => {
+        if (singlePass) {
+          const single = await runSinglePass(messages, journal, {
+            ...options,
+            controlCount: controlEntriesNow.length,
+            relationsCap: settings.nosigSingleRelations,
+            singleMaxTokens: settings.nosigSingleMaxTokens,
+          })
+          if (single.usable > 0 && single.single) {
+            reduceResult = single.single
+            return single
+          }
+          // Keep the reason the single call failed: "fell back" alone hides
+          // whether it was a truncation, a transport error, or a rejected shape.
+          gaps.push(`single: fell back to segmented extraction (${single.gaps.join('; ') || 'no reason'})`)
+          telemetry.single = { ...(telemetry.single ?? {}), fallback: true, gaps: single.gaps.slice(0, 3) }
+          const fallback = segmentMessages(messages, { maxBytes: settings.nosigSegmentBytes })
+          statusProgress.total = fallback.length
+          return runExtraction(fallback, journal, options)
+        }
+        return runExtraction(segments, journal, options)
+      }
+      extraction = await dispatch({
         mode: settings.nosigVerification,
         labelOf: (message) => userNumbers.get(message),
         entries: settings.nosigEntryCap,
         revisions: settings.nosigRevisionCap,
         delta: settings.extractDelta === true,
+        requireKey: settings.nosigKeyRequired === true,
+        latestUser: latestControlNo,
+        segmentDelayMs: settings.nosigSegmentDelayMs,
         wait,
         onProgress: ({ done, total, result: progressResult }) => {
           statusProgress.done = done
@@ -1105,67 +1266,15 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             inputTokens: extractionUsage.inputTokens,
             outputTokens: extractionUsage.outputTokens,
             calls: extractionUsage.calls,
+            attempts: extractionUsage.attempts,
+            failedCalls: extractionUsage.failed,
           })
         },
-        callModel: async (numbered, prior, instruction, budget) => {
-          if (signal?.aborted === true) throw new LlmError('wsc nosig request aborted', 'ABORTED')
-          const assembler = new BlockAssembler()
-          try {
-            for await (const chunk of this.ctx.llm.stream({
-              provider,
-              model,
-              messages: [{
-                role: 'user',
-                content: [
-                  { type: 'text', text: numbered.text },
-                  { type: 'text', text: prior },
-                  { type: 'text', text: instruction },
-                ],
-              }],
-              maxTokens: budget?.maxTokens ?? settings.nosigMaxTokens,
-              sessionId: agent.session.id,
-              purpose: 'compaction',
-              ...(settings.nosigReasoningEffort
-                ? { reasoningEffort: settings.nosigReasoningEffort }
-                : {}),
-              ...(signal === undefined ? {} : { signal }),
-            })) assembler.push(chunk)
-          } catch (error) {
-            // Cancellation is authoritative: the caller stopped the turn, so
-            // the whole compression must fail rather than publish a partial one.
-            if (signal?.aborted === true || error?.code === 'ABORTED') throw error
-            const detail = error instanceof Error ? error.message : String(error ?? '')
-            const failed = new Error(`wsc nosig request failed`
-              + `${detail ? `: ${detail.slice(0, 160)}` : ''}`, { cause: error })
-            failed.retryable = retryableFinish(error?.code, detail)
-            throw failed
-          }
-          if (assembler.finish?.kind !== 'stop') {
-            const finish = assembler.finish?.kind ?? 'unknown'
-            const failure = assembler.finish?.failure
-            const detail = failure?.message ?? assembler.finish?.error?.message ?? ''
-            if (signal?.aborted === true || finish === 'aborted' || failure?.code === 'ABORTED') {
-              throw new LlmError('wsc nosig request aborted', 'ABORTED', {
-                cause: assembler.finish?.error,
-              })
-            }
-            const failed = new Error(`wsc nosig extraction did not finish (${finish}`
-              + `${detail ? `: ${String(detail).slice(0, 120)}` : ''})`)
-            // Rate-limit/server/timeout outcomes are retryable; auth, request,
-            // filter, context-length and abort outcomes are final.
-            failed.retryable = retryableFinish(failure?.code, detail)
-            throw failed
-          }
-          extractionUsage.calls += 1
-          for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens']) {
-            const value = assembler.usage?.[key]
-            if (Number.isFinite(value) && value > 0) extractionUsage[key] += value
-          }
-          return assembler.blocks()
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join('')
-        },
+        callModel: async (numbered, prior, instruction, budget) => callLedger([
+          { type: 'text', text: numbered.text },
+          { type: 'text', text: prior },
+          { type: 'text', text: instruction },
+        ], budget, settings.nosigMapReasoningEffort),
       }).catch((error) => {
         // Conversion happens here so the transaction records a native-shaped
         // ABORTED failure and the pre-step keeps the history.
@@ -1176,6 +1285,43 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       })
       if (signal?.aborted === true) {
         throw new LlmError('wsc compaction cancelled; history kept', 'ABORTED')
+      }
+      // One writer, one judgement. The map stage cannot tell "the edit ran" from
+      // "the request is finished"; that needs the whole region in one place. Its
+      // output is deliberately small: reasoning tokens once, not sixty times.
+      if (settings.nosigReduce === true && extraction !== null && reduceResult === null) {
+        const reduceInput = buildReduceInput({
+          controls: controlEntriesNow,
+          entries: journal.entries(),
+          receipts: receiptsFromRows(rows),
+          entryLimit: settings.nosigReduceEntries,
+        })
+        const startedAt = Date.now()
+        try {
+          const answer = await callLedger([
+            { type: 'text', text: reduceInput },
+            { type: 'text', text: REDUCE_PROMPT },
+          ], { maxTokens: settings.nosigReduceMaxTokens })
+          reduceResult = parseReduce(answer, {
+            controlCount: controlEntriesNow.length,
+            keys: new Set(journal.entries().map((entry) => entry.key).filter(Boolean)),
+          })
+          if (reduceResult === null) gaps.push('reduce: answer was not a usable JSON object')
+        } catch (error) {
+          // A failed reduce is not a failed compaction: the projection still
+          // holds a usable state, and dropping the whole checkpoint would be
+          // worse than publishing the weaker handoff.
+          if (error?.code === 'ABORTED') throw error
+          gaps.push(`reduce: ${String(error?.message ?? error).slice(0, 120)}`)
+          reduceResult = null
+        }
+        telemetry.reduce = {
+          ms: Date.now() - startedAt,
+          done: reduceResult?.done.length ?? 0,
+          open: reduceResult?.open.length ?? 0,
+          kept: reduceResult?.keep.length ?? 0,
+          nextState: reduceResult?.nextState ?? '',
+        }
       }
       telemetry.segments = extraction.segments
       telemetry.accepted = extraction.accepted
@@ -1225,7 +1371,6 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const index = settings.evidenceIndexRows === 0
       ? []
       : historyIndex(rows, { limit: settings.evidenceIndexRows ?? 20 }).filter((row) => row.kind !== 'value')
-    const controlEntriesNow = controlEntries(rows, continuity, journal)
     const allControls = controlEntriesNow.map((entry) => entry.text)
     const ledgerEntries = denoise === null
       ? journal.entries()
@@ -1256,9 +1401,11 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const receipts = recentReceipts(receiptRows)
     const projected = engineState(journal.entries(), rows, mechanical, {
       controls: settings.stateFromControls === false ? [] : stateControls,
-      promoteUnmatched: settings.stateFromControls !== false,
-      promoteLatest: settings.promoteLatestRequest !== false,
-      synthesizeControls: settings.requirementTargets === true,
+      // Requests the extractor declared this region serves. The projection
+      // judges them by the receipts that follow, so a request no longer needs
+      // a file path in its text to enter the work state.
+      served: extraction?.served ?? [],
+      controlEntries: controlEntriesNow,
       isSynthetic: (message) => {
         const source = message?.source
         return source !== undefined && source !== null && isCompactCheckpointSource(source)
@@ -1266,7 +1413,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     })
     // A region with no stated requirement still needs a state block a later
     // model can rely on; the receipts say what ran, not who asked for it.
-    const workState = ['done', 'open', 'next', 'unknown'].some((key) => projected[key].length > 0)
+    const projectedState = ['done', 'open', 'next', 'unknown'].some((key) => projected[key].length > 0)
       ? projected
       : {
           done: [], open: [], next: [],
@@ -1274,6 +1421,20 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             ? [...new Set(mechanical.slice(-2).map((row) =>
               `${row.path} was edited at #${row.edit}; no active requirement matched it`))].slice(0, 6)
             : ['No verified work state recorded in this region.'],
+        }
+    // The reduce handoff replaces the projection when it produced one: it read
+    // the whole region, while the projection only sees the receipts. Requests it
+    // gave no state are named, so a silent gap is distinguishable from a
+    // considered omission.
+    const omittedRow = (reduceResult?.omitted ?? []).length > 0
+      ? `Not tracked: ${reduceResult.omitted.join('; ')}`
+      : ''
+    const workState = reduceResult === null
+      ? projectedState
+      : {
+          done: reduceResult.done, open: reduceResult.open,
+          next: reduceResult.next,
+          unknown: [omittedRow, ...reduceResult.unknown].filter((row) => row !== ''),
         }
     const commandBlock = commandMode
       ? renderCommandState(classifyCommands(controlEntriesNow, projected, {
@@ -1288,8 +1449,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       : ''
     // A model-written next row is admitted only when it can be attributed to a
     // user message the extractor actually saw and at least one row serves the
-    // newest user request; otherwise the deterministic promotion stands.
-    const nextState = applyModelNext(workState, extraction?.next, userCount, settings.modelNext)
+    // newest user request; otherwise the deterministic promotion stands. When
+    // the reduce stage wrote the handoff, its next already came from the whole
+    // region and is not filtered by a per-segment gate.
+    const nextState = reduceResult !== null
+      ? workState
+      : applyModelNext(workState, extraction?.next, latestControlNo, settings.modelNext)
     const storedState = asCheckpointState(settings.openCategories === true
       ? categorizeState(nextState, {
         receipts: mechanical,
@@ -1297,21 +1462,47 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         error: errorContextOf(rows),
       })
       : nextState)
+    // Three states, not two: a recorded action, an explicit "the newest request
+    // asks for nothing", and "nothing attributable". Only the middle one is a
+    // decision the model can make; the last one is the honest gap.
+    const nextMark = storedState.next.length > 0
+      ? ''
+      : (reduceResult?.nextState || (extraction?.nextState === 'none' ? 'none' : 'unknown'))
     // Control quotes are mandatory, so they are admitted only after the state
     // block and a ledger floor have their bytes. A configured cap is itself
     // bounded by what the passage budget leaves over.
-    const stateBlock = renderCheckpointState(storedState)
+    const stateBlock = renderCheckpointState(storedState, nextMark)
     const stateReserve = byteLength(stateBlock)
     const ledgerReserve = settings.ledgerFloor === false
       ? 0
       : Math.min(settings.ledgerCapBytes ?? 0, 4000)
-    const controlBudget = (settings.controlMaxBytes ?? 0) > 0
-      ? Math.max(1, Math.min(settings.controlMaxBytes, budget - stateReserve - ledgerReserve))
-      : 0
+    // The head is decided by retention, not by a byte cap: the newest requests
+    // plus every still-open one stay verbatim, and the rest point at a log the
+    // engine wrote from the real messages. A byte cap would cut an open request
+    // simply because it was long, while keeping twelve finished ones that fit.
+    const headMode = settings.passageHead !== false
+    const controlBudget = headMode
+      ? 0
+      : ((settings.controlMaxBytes ?? 0) > 0
+          ? Math.max(1, Math.min(settings.controlMaxBytes, budget - stateReserve - ledgerReserve))
+          : 0)
     const windowed = windowControl(allControls, controlBudget, {
       itemMaxBytes: settings.controlItemMaxBytes ?? 0,
     })
     const control = windowed.texts
+    const head = headMode
+      ? buildHead({
+          intent: reduceResult?.intent ?? extraction?.intent ?? null,
+          texts: allControls,
+          logFile: join(home, 'wsc', 'history', `${safeSessionId(agent.session.id)}.users.jsonl`),
+          logDisplay: `wsc/history/${safeSessionId(agent.session.id)}.users.jsonl`,
+          recent: settings.headVerbatimRecent,
+          open: openRequestIds(storedState),
+        })
+      : null
+    if (head?.degraded === true) {
+      gaps.push('head: wording log unverifiable; every request quoted in full')
+    }
     const shownSeqs = new Set([...index.map((row) => row.seq), ...values.map((row) => row.seq)])
     const dropped = Math.max(0, indexSourceCount(rows) - shownSeqs.size)
     // Optional file-state block: the reference leaves bodies to the index, but
@@ -1345,17 +1536,26 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         state: workState,
       }))
       : ''
+    const latestControlText = settings.passageLatest === false
+      ? ''
+      : ((commandMode ? allControls.at(-1) : control.at(-1)) ?? '')
     const passage = renderPassage({
-      control: commandMode ? [] : control,
+      control: commandMode || headMode ? [] : control,
       commandState: commandBlock,
       board: commandMode ? '' : board,
-      controlOmitted: commandMode ? 0 : windowed.omitted,
+      controlOmitted: commandMode || headMode ? 0 : windowed.omitted,
+      // Derived intent, the verbatim wording that still governs, and a pointer
+      // for the rest. Rendering quotes independently of this would give the file
+      // two copies of the same request.
+      headText: head?.text ?? '',
       // Keep requirement numbers stable when quotes are cut, so a state line
       // like "req#30" still names the same request on display.
       controlNumbers: commandMode ? [] : windowed.indices.map((index) => index + 1),
-      latestControl: settings.passageLatest === false
-        ? ''
-        : ((commandMode ? allControls.at(-1) : control.at(-1)) ?? ''),
+      latestControl: latestControlText,
+      // Ranking signal for the budget: rows that share a term with the newest
+      // request fill first, rows about unrelated files fall behind. Mechanical
+      // overlap only — the engine never judges meaning.
+      relevanceTerms: significantTerms(latestControlText),
       ledger: ledgerForPassage,
       ledgerMaxBytes: commandMode ? settings.nosigLedgerBytes : (settings.ledgerCapBytes ?? 0),
       ledgerFloor: settings.ledgerFloor !== false,
@@ -1375,7 +1575,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       recent: settings.passageRecent === false ? '' : recentChanges(mechanical),
       receipts,
       index,
-      values,
+      // The value pool rendered as `[V351] read_evidence #2378` — an address with
+      // no value, 15 rows of it. It answered nothing the index does not already
+      // name, so the section is empty and its bytes go to the ledger.
+      values: [],
       budget,
       dropped,
     })
@@ -1383,10 +1586,20 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       .sort((a, b) => b[1] - a[1])
       .map(([reason, count]) => `${reason}=${count}`)
       .join(', ')
-    const gapLines = reasonText === '' ? gaps : [...gaps, `reasons: ${reasonText}`]
-    const gapText = gapLines.length > 0
-      ? `## Extraction gaps\n${gapLines.map((line) => `- ${line}`).join('\n')}`
+    // Checkpoint body carries only the degradation that changes how the
+    // checkpoint should be read. Per-segment rejections and the reason
+    // histogram are diagnostics: they go to telemetry and the compaction
+    // journal, where a developer can act on them, and stay out of the bytes a
+    // resuming model pays for and cannot use.
+    const degradedLines = gaps.filter((line) => /^(?:no provider\/model|journal:|region:)/.test(line))
+    const gapText = degradedLines.length > 0
+      ? `## Extraction gaps\n${degradedLines.map((line) => `- ${line}`).join('\n')}`
       : ''
+    telemetry.diagnostics = {
+      gaps: [...gaps],
+      reasons: { ...(telemetry.reasons ?? {}) },
+      ...(reasonText === '' ? {} : { reasonText }),
+    }
     telemetry.control = {
       sourceBytes: allControls.reduce((sum, item) => sum + byteLength(item), 0),
       keptBytes: commandMode
@@ -1395,11 +1608,29 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       omitted: commandMode ? 0 : windowed.omitted,
       cap: settings.controlMaxBytes ?? 0,
       mode: settings.controlMode,
+      // Retention is not a byte cap: these are the counts that say whether a
+      // request's own words survived, which the byte totals cannot answer.
+      head: head === null
+        ? null
+        : {
+            bytes: byteLength(head.text),
+            kept: head.kept,
+            omitted: head.omitted,
+            verified: head.verified,
+            degraded: head.degraded,
+          },
     }
     const body = passage !== '' ? passage : 'State: no verified work recorded in this region.'
-    const text = [body, gapText].filter((part) => part !== '').join('\n\n')
+    const withGaps = gapText === '' ? body : `${body}\n\n${gapText}`
+    // `renderPassage` spent the budget; appending after it could push the
+    // checkpoint past the ceiling it was trimmed to.
+    const text = gapText === '' || byteLength(withGaps) <= budget ? withGaps : body
     if (storedState === null || text.length === 0) throw new Error('wsc: state_required')
-    if (byteLength(text) >= sourceBytes * 0.85) throw new Error('wsc: checkpoint_not_smaller')
+    if (sourceBytes >= 8000 && byteLength(text) >= sourceBytes * 0.85) {
+      // A tiny region can be nearly as large as its checkpoint without the
+      // checkpoint being wrong; the ratio only means something above a floor.
+      throw new Error('wsc: checkpoint_not_smaller')
+    }
     this.#recordTelemetry(agent, {
       nosig: telemetry,
       control: telemetry.control,
@@ -1427,11 +1658,13 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     return {
       summary: [{ type: 'text', text }],
       state: storedState,
+      nextState: nextMark,
       provider: typeof provider === 'string' && provider !== '' ? provider : 'wsc',
       model: typeof model === 'string' && model !== '' ? model : 'nosig',
       // The native event carries one auxiliary-call usage; for nosig that is the
-      // whole extraction pass, so cost audits read it natively.
-      ...(extractionUsage.calls === 0
+      // whole extraction pass, so cost audits read it natively. A pass whose
+      // requests all failed still spent round trips, so it reports too.
+      ...(extractionUsage.attempts === 0
         ? {}
         : {
             usage: {

@@ -49,7 +49,12 @@ export const Config = z.object({
   // ledger, engine-rendered state) while the trigger stays pressure-driven.
   strategy: live(z.string(), 'nosig'),
   nosigVerification: live(z.string(), 'literal'),
+  // Reject extracted relations that carry no `<subject>#<predicate>` key.
+  nosigKeyRequired: live(z.boolean(), false),
   nosigSegmentBytes: live(z.number().step(1).min(4096), 24000),
+  // Gap between segment requests. Providers limit by request frequency, and a
+  // 60-segment pass fired back to back loses most of its calls to 429s.
+  nosigSegmentDelayMs: live(z.number().step(1).min(0), 0),
   nosigEntryCap: live(z.number().step(1).min(1).max(50), 5),
   nosigRevisionCap: live(z.number().step(1).min(1).max(20), 3),
   nosigLedgerBytes: live(z.number().step(1).min(400), 8000),
@@ -61,6 +66,24 @@ export const Config = z.object({
   // subject and repeated test results before the byte cap. Journal untouched.
   ledgerDenoise: live(z.boolean(), true),
   nosigMaxTokens: live(z.number().step(1).min(1024), 8192),
+  // One call for the whole region. The segmented pass is a fallback, not the
+  // normal path: 60 calls for one handoff was the cost problem.
+  nosigSinglePass: live(z.boolean(), true),
+  // The window holds roughly this many bytes of projected transcript; beyond it
+  // the pass falls back to segments rather than sending a request that cannot
+  // be answered in one output.
+  nosigSinglePassMaxBytes: live(z.number().step(1).min(0), 2000000),
+  nosigSingleRelations: live(z.number().step(1).min(10), 30),
+  nosigSingleMaxTokens: live(z.number().step(1).min(1024), 65536),
+  // Two-stage extraction. Map is per segment and cheap; reduce is one call that
+  // writes the handoff. Off by default so existing profiles keep one stage.
+  nosigReduce: live(z.boolean(), false),
+  // Reasoning effort for the map stage. The provider accepts only
+  // off/low/high/max; `low` is the cheapest that still follows the JSON shape.
+  // The reduce stage keeps the default effort — it is the only call that judges.
+  nosigMapReasoningEffort: live(z.string(), 'low'),
+  nosigReduceMaxTokens: live(z.number().step(1).min(1024), 8192),
+  nosigReduceEntries: live(z.number().step(1).min(20), 400),
   selectionMinTokens: live(z.number().step(1).min(0), 0),
   continuityReceipts: live(z.boolean(), false),
   dedupeCarriedState: live(z.boolean(), false),
@@ -76,6 +99,13 @@ export const Config = z.object({
   // one pasted block crowd out newer requests. The newest request is always
   // kept verbatim; 0 disables the per-item bound.
   controlItemMaxBytes: live(z.number().step(1).min(0), 4000),
+  // Retention replaces the byte cap: the newest requests plus every still-open
+  // one stay verbatim, the rest point at an append-only log the engine writes
+  // from the real messages. Off means the old behaviour, every request quoted.
+  passageHead: live(z.boolean(), true),
+  // How many of the newest requests stay verbatim regardless of state. 3 covers
+  // "the instruction, what it corrected, and the one before that".
+  headVerbatimRecent: live(z.number().step(1).min(1), 3),
   // A ledger with entries must never render as an empty section: keep the
   // highest-ranked claim even when the byte cap admits none.
   ledgerFloor: live(z.boolean(), true),
@@ -231,9 +261,16 @@ export default class WscConfigService extends Service {
       strategy: options.strategy === 'selection' ? 'selection' : 'nosig',
       nosigVerification: ['cite', 'quote'].includes(options.nosigVerification)
         ? options.nosigVerification : 'literal',
+      // A relation without a declared key cannot be folded, and folding is the
+      // only dedupe this design allows. Off by default so existing profiles
+      // keep their permissive extraction.
+      nosigKeyRequired: options.nosigKeyRequired === true,
       nosigSegmentBytes:
         Number.isInteger(options.nosigSegmentBytes) && options.nosigSegmentBytes >= 4096
           ? options.nosigSegmentBytes : 24000,
+      nosigSegmentDelayMs:
+        Number.isInteger(options.nosigSegmentDelayMs) && options.nosigSegmentDelayMs > 0
+          ? options.nosigSegmentDelayMs : 0,
       nosigEntryCap:
         Number.isInteger(options.nosigEntryCap) && options.nosigEntryCap >= 1
           ? Math.min(50, options.nosigEntryCap) : 5,
@@ -250,6 +287,27 @@ export default class WscConfigService extends Service {
       nosigMaxTokens:
         Number.isInteger(options.nosigMaxTokens) && options.nosigMaxTokens >= 1024
           ? options.nosigMaxTokens : 8192,
+      nosigReduce: options.nosigReduce === true,
+      nosigSinglePass: options.nosigSinglePass !== false,
+      nosigSinglePassMaxBytes:
+        Number.isInteger(options.nosigSinglePassMaxBytes) && options.nosigSinglePassMaxBytes >= 0
+          ? options.nosigSinglePassMaxBytes : 2000000,
+      nosigSingleRelations:
+        Number.isInteger(options.nosigSingleRelations) && options.nosigSingleRelations >= 10
+          ? options.nosigSingleRelations : 30,
+      nosigSingleMaxTokens:
+        Number.isInteger(options.nosigSingleMaxTokens) && options.nosigSingleMaxTokens >= 1024
+          ? options.nosigSingleMaxTokens : 65536,
+      // An unsupported effort throws before the request is sent and fails every
+      // segment, so a typo must degrade to the default rather than to nothing.
+      nosigMapReasoningEffort: ['off', 'low', 'high', 'max'].includes(options.nosigMapReasoningEffort)
+        ? options.nosigMapReasoningEffort : 'low',
+      nosigReduceMaxTokens:
+        Number.isInteger(options.nosigReduceMaxTokens) && options.nosigReduceMaxTokens >= 1024
+          ? options.nosigReduceMaxTokens : 8192,
+      nosigReduceEntries:
+        Number.isInteger(options.nosigReduceEntries) && options.nosigReduceEntries >= 20
+          ? options.nosigReduceEntries : 400,
       selectionMinTokens: Number.isSafeInteger(options.selectionMinTokens) && options.selectionMinTokens >= 0
         ? options.selectionMinTokens : 0,
       continuityReceipts: options.continuityReceipts === true,
@@ -271,6 +329,11 @@ export default class WscConfigService extends Service {
         Number.isInteger(options.controlItemMaxBytes) && options.controlItemMaxBytes >= 0
           ? options.controlItemMaxBytes
           : 4000,
+      passageHead: options.passageHead !== false,
+      headVerbatimRecent:
+        Number.isInteger(options.headVerbatimRecent) && options.headVerbatimRecent >= 1
+          ? options.headVerbatimRecent
+          : 3,
       ledgerFloor: options.ledgerFloor !== false,
       promoteLatestRequest: options.promoteLatestRequest !== false,
       controlMode: options.controlMode === 'command-state' ? 'command-state' : 'quotes',

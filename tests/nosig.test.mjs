@@ -423,7 +423,10 @@ test('nosig: extraction pass persists accepted entries and reports gaps', async 
       return answers[calls.length - 1]
     },
   })
-  assert.equal(calls.length, 5)
+  // One attempt per segment plus a single JSON-correction retry: a non-JSON
+  // answer gets one chance, not three, so a broken segment cannot triple the
+  // pass cost.
+  assert.equal(calls.length, 3)
   assert.equal(result.segments, 1)
   assert.equal(result.accepted, 1)
   assert.equal(result.gaps.length, 1)

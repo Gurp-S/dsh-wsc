@@ -34,7 +34,12 @@ DEFAULT_ARMS = {'native': 'native-eval', 'wsc': 'wsc-eval', 'fix': 'wsc-fix',
                 'cap': 'wsc-cap', 'ws': 'wsc-ws', 'sf': 'wsc-sf', 'w80': 'wsc-w80', 'old': 'wsc-old', 'off': 'wsc-off', 'cmd': 'wsc-cmd', 'ledger': 'wsc-ledger',
                 'ws2': 'wsc-ws2', 'cmdws': 'wsc-cmdws', 'cards': 'wsc-cards', 'lcards': 'wsc-lcards',
                 'dclean': 'wsc-dclean', 'v2': 'wsc-v2', 'v2f': 'wsc-v2', 'base': 'wsc-v3r', 'v3i': 'wsc-v3i', 'v3x': 'wsc-v3x', 'v3r': 'wsc-v3r', 'v3b': 'wsc-v3b',
-                'v4q': 'wsc-v4q'}
+                'v4q': 'wsc-v4q',
+                # One-call compaction: the whole region in a single model call.
+                'v4s': 'wsc-v4s',
+                # The same configuration with one-call compaction switched off, so
+                # the pair isolates the mechanism rather than the model.
+                'v3rn': 'wsc-v3rn'}
 CLI = os.environ.get('DSH_CLI', 'dsh')
 NODE_EXE = os.environ.get('DSH_NODE_EXE', '')
 KEY_FILE = os.environ.get('NEW_API_KEY_FILE', '')
@@ -57,8 +62,12 @@ def write_bat(path: Path, profile: str, task: str, session: str) -> None:
         f'set DSH_DESKTOP_NODE_EXECUTABLE={NODE_EXE}',
         *(['set WSC_DEBUG=1'] if os.environ.get('MATRIX_WSC_DEBUG') == '1' else []),
         *([f'set /p NEW_API_API_KEY=<{KEY_FILE}'] if KEY_FILE else []),
-        f'call "{CLI}" --profile {profile} headless --json --permission-mode workspace-write '
-        f'--approval-policy never {sid}"{task}"',
+        # The `wd` provider route resolves WD_API_KEY, which is the credential an
+        # OpenAI-compatible local gateway needs.
+        *([f'set /p WD_API_KEY=<{KEY_FILE}'] if KEY_FILE else []),
+        # `--permission-mode` / `--approval-policy` were removed from the headless
+        # app; workspace write access now comes from the profile itself.
+        f'call "{CLI}" --profile {profile} headless --json {sid}"{task}"',
     ]
     path.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-8')
 
@@ -200,8 +209,11 @@ def run_tests(workspace: Path) -> tuple[bool, int, int]:
     except Exception:
         return False, 0, 0
     text = (result.stdout or '') + (result.stderr or '')
-    passed = re.search(r'\u2139 pass (\d+)', text)
-    failed = re.search(r'\u2139 fail (\d+)', text)
+    # Node prints the TAP summary as `ℹ pass N` on older releases and `# pass N`
+    # on current ones. Matching only the first form scored every modern run as
+    # "0 tests", which reads as "the agent never verified anything".
+    passed = re.search(r'(?:[\u2139#]) pass (\d+)', text)
+    failed = re.search(r'(?:[\u2139#]) fail (\d+)', text)
     if not passed:
         return result.returncode == 0, 0, 0
     count = int(passed.group(1))

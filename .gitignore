@@ -6,3 +6,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 dist/
+
+# Local run artefacts: session copies, journals, eval outputs, credentials
+.tmp-wsc-run/
+.workbuddy-ai/
+experiments/prod-matrix/runs/

@@ -128,7 +128,11 @@ test('active publication requires structured state actually present in the budge
   const state = { done: [], open: ['Byte comparison'], next: ['Compare two output files'], unknown: [] }
   const options = { quotes: [quote], toolText: true, structuredState: true, requireState: true,
                     payload: { sourceFraction: 0.9 } }
-  assert.equal(buildSelectiveCheckpoint({ messages }, { ...options, state: {...state, next: []} }), null)
+  // Open without a next action is a legitimate state now: the newest request may
+  // ask for nothing, and the renderer marks that explicitly instead of forcing
+  // every open row into `unknown`.
+  const openOnly = buildSelectiveCheckpoint({ messages }, { ...options, state: { ...state, next: [] } })
+  assert.ok(openOnly)
   const checkpoint = buildSelectiveCheckpoint({ messages }, { ...options, state })
   assert.ok(checkpoint)
   assert.equal(checkpoint.text.indexOf('## Current state') < checkpoint.text.indexOf('## Evidence'), true)

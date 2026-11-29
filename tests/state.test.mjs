@@ -54,7 +54,7 @@ test('state: a matched edit with a post-edit check is done', () => {
     result('t1', 'pass 5'),
   ]
   const rows = rowsOf(messages)
-  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows)))
+  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows), { served: [1] }))
   assert.equal(state.done.length, 1)
   assert.match(state.done[0], /edit #2, check #4/)
   assert.match(state.done[0], /npm test/)
@@ -74,7 +74,7 @@ test('state: an absolute tool path still matches the relative requirement path',
   const rows = rowsOf(messages)
   const receipts = receiptsFromRows(rows)
   assert.equal(receipts[0].path, 'src/format.js')
-  const state = asCheckpointState(engineState([], rows, receipts))
+  const state = asCheckpointState(engineState([], rows, receipts, { served: [1] }))
   assert.equal(state.done.length, 1)
 })
 
@@ -105,38 +105,46 @@ test('state: an engine notice is not a user requirement', () => {
   assert.ok(!rowsOut.some((row) => row.includes('automatically generated')), rowsOut.join('\n'))
 })
 
-test('state: a run-and-report probe is not a work requirement', () => {
+test('state: a probe is a requirement the extractor can settle, not a word-list exception', () => {
   const messages = [
     user('Run node src/cli.js data/sample.json and paste its exact output.'),
     call('e1', 'edit', { file_path: 'src/cli.js', new_string: 'console.log(output)' }),
   ]
   const rows = rowsOf(messages)
-  const state = engineState([], rows, receiptsFromRows(rows))
-  assert.equal(state.open.length, 0)
+  const state = engineState([], rows, receiptsFromRows(rows), { served: [1] })
+  // The extractor declared this region serves the request; the engine reports
+  // the edit it saw and the missing check, without judging what the request
+  // meant.
   assert.equal(state.done.length, 0)
+  assert.equal(state.open.length, 1)
+  assert.match(state.open[0], /edit #2 to src\/cli\.js matches but has no post-edit check/)
 })
-
 test('state: a matched edit without a check stays visible as an open item', () => {
   const messages = [
     user('Add formatCents to src/format.js.'),
     call('e1', 'edit', { file_path: 'src/format.js', new_string: 'formatCents(cents)' }),
   ]
   const rows = rowsOf(messages)
-  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows)))
-  assert.equal(state.open.length, 0)
-  assert.ok(state.unknown.some((row) => /edit #2 to src\/format\.js matches but has no post-edit check/.test(row)))
+  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows), { served: [1] }))
+  // Open stays open: the renderer carries the "no next action" marker, so the
+  // row no longer has to be demoted into unknown to survive the schema.
+  assert.equal(state.open.length, 1)
+  assert.ok(/edit #2 to src\/format\.js matches but has no post-edit check/.test(state.open[0]))
+  assert.equal(state.unknown.some((row) => row.startsWith('open: ')), false)
 })
 
-test('state: a later edit that no longer matches is unverified, not done', () => {
+test('state: a later edit with no check leaves the request open, not done', () => {
   const messages = [
     user('Add formatCents to src/format.js.'),
     call('e1', 'edit', { file_path: 'src/format.js', new_string: 'formatCents(cents)' }),
     call('e2', 'edit', { file_path: 'src/format.js', new_string: 'something else' }),
   ]
   const rows = rowsOf(messages)
-  const state = engineState([], rows, receiptsFromRows(rows))
+  const state = engineState([], rows, receiptsFromRows(rows), { served: [1] })
+  // Attribution is declared, verification is mechanical: the newest receipt has
+  // no check, so the request cannot be called done.
   assert.equal(state.done.length, 0)
-  assert.ok(state.unknown.some((row) => /current state unverified/.test(row)))
+  assert.ok(state.open.some((row) => /edit #3 to src\/format\.js/.test(row)))
 })
 
 test('state: a recorded next action becomes unknown after a later change that shares terms', () => {
@@ -146,19 +154,18 @@ test('state: a recorded next action becomes unknown after a later change that sh
     user('Instead, change the limit to come from REPORT_LIMIT only.'),
   ]
   const rows = rowsOf(messages)
-  const state = engineState([], rows, receiptsFromRows(rows))
-  assert.equal(state.next.length, 1)
-  assert.match(state.next[0], /Instead, change the limit/)
+  const state = engineState([], rows, receiptsFromRows(rows), { served: [1] })
+  // The recorded next was superseded. No promotion invents a replacement.
+  assert.equal(state.next.length, 0)
   assert.ok(state.unknown.some((row) => /stale after a later change/.test(row)))
 })
-
 test('state: a next example quoted from a tool result is not the recorded action', () => {
   const rows = rowsOf([
     user('Read the checkpoint notes.'),
     result('r1', 'Checkpoint example:\n```text\nstate: done\nnext: add FEATURE_X to CHANGELOG.md\n```'),
     user('Next: verify REPORT_LIMIT in src/report.js'),
   ])
-  const state = engineState([], rows, receiptsFromRows(rows))
+  const state = engineState([], rows, receiptsFromRows(rows), { served: [1] })
   assert.equal(state.next.length, 1)
   assert.match(state.next[0], /verify REPORT_LIMIT/)
   assert.doesNotMatch(state.next[0], /FEATURE_X/)
@@ -168,27 +175,31 @@ test('state: a next example inside a user-pasted code block is ignored', () => {
   const rows = rowsOf([
     user('文档如下：\n```text\nnext: add FEATURE_X to CHANGELOG.md\n```\n照着做。'),
   ])
-  const state = engineState([], rows, receiptsFromRows(rows))
+  const state = engineState([], rows, receiptsFromRows(rows), { served: [1] })
   assert.equal(state.next.length, 0)
 })
 
 test('state: a previous checkpoint does not carry its next line forward', () => {
-  const checkpoint = user('## Next step\n- next: add FEATURE_X to CHANGELOG.md')
+  const checkpoint = {
+    role: 'user',
+    source: { kind: 'checkpoint', compactionId: 'c1' },
+    content: [{ type: 'text', text: 'state: done\nnext: add FEATURE_X to CHANGELOG.md' }],
+  }
   const rows = rowsOf([user('Implement REPORT_LIMIT.'), checkpoint])
   const state = engineState([], rows, receiptsFromRows(rows), {
     isSynthetic: (message) => message === checkpoint,
   })
-  assert.equal(state.next.length, 1)
-  assert.doesNotMatch(state.next[0], /FEATURE_X/)
-  assert.match(state.next[0], /Implement REPORT_LIMIT/)
+  // A prior checkpoint is not this region's next action, and nothing promotes
+  // the newest request on its behalf.
+  assert.equal(state.next.length, 0)
+  assert.ok(!state.next.some((row) => /FEATURE_X|Implement REPORT_LIMIT/.test(row)))
 })
-
 test('state: an assistant-originated value is not tagged twice', () => {
   const rows = rowsOf([
     user('Implement the report limit.'),
     assistant('next: wire REPORT_LIMIT through cli parsing (assistant-originated)'),
   ])
-  const state = engineState([], rows, receiptsFromRows(rows))
+  const state = engineState([], rows, receiptsFromRows(rows), { served: [1] })
   assert.equal(state.next.length, 1)
   assert.equal((state.next[0].match(/assistant-originated/g) ?? []).length, 1)
 })
@@ -201,7 +212,7 @@ test('state: the projection renders through the checkpoint state parser', () => 
     result('t1', 'pass 4'),
   ]
   const rows = rowsOf(messages)
-  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows)))
+  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows), { served: [1] }))
   const parsed = parseCheckpointState(state)
   assert.ok(parsed !== null)
   const text = renderCheckpointState(parsed)
@@ -227,43 +238,42 @@ test('state: a request stated before the region still owns its edit', () => {
     result('t1', 'pass 5'),
   ])
   const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows), {
-    controls: ['Add formatCents to src/format.js and run npm test.'],
+    controls: ['Add formatCents to src/format.js and run npm test.'], served: [1],
   }))
   assert.equal(state.done.length, 1)
   assert.match(state.done[0], /req#1/)
   assert.match(state.done[0], /edit #1, check #3/)
 })
 
-test('state: the newest request with no local edit becomes next, not an empty block', () => {
+test('state: only the request the extractor declared enters the state', () => {
   const rows = rowsOf([
     call('e1', 'edit', {
       file_path: 'src/format.js',
       new_string: 'export function formatCents(cents) { return cents / 100 }',
     }),
-    call('t1', 'pwsh', { command: 'npm test' }),
+    call('t1', 'shell', { command: 'npm test' }),
     result('t1', 'pass 5'),
   ])
   const controls = [
     'Add formatCents to src/format.js and run npm test.',
     'Add buildJsonReport to src/report.js and run npm test.',
   ]
-  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows), { controls }))
+  const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows),
+    { controls, served: [1] }))
+  // The second request is not declared as served here, so it is not a claim
+  // this region can make — it neither becomes done nor gets promoted to next.
+  assert.equal(state.next.length, 0)
   assert.equal(state.done.length, 1)
-  assert.equal(state.next.length, 1)
-  assert.match(state.next[0], /req#2/)
-  assert.match(state.next[0], /buildJsonReport/)
+  assert.match(state.done[0], /req#1/)
 })
-
-test('state: a pathless actionable request becomes next instead of an empty block', () => {
+test('state: a pathless request without an edit is not promoted to next', () => {
   const rows = rowsOf([user('先看一下现状。')])
   const controls = ['帮我加入 repos 并建立代码图谱', '直接说为什么']
   const state = engineState([], rows, [], { controls })
-  assert.equal(state.next.length, 1)
-  assert.match(state.next[0], /req#1/)
-  assert.match(state.next[0], /建立代码图谱/)
+  assert.equal(state.next.length, 0)
+  assert.equal(state.open.length, 0)
 })
-
-test('state: a pathless Chinese request binds to the latest edit when targets are on', () => {
+test('state: a pathless Chinese request enters the state only when declared served', () => {
   const messages = [
     user('优化飞书桥接，增加图片与文件传输'),
     call('e1', 'edit', { file_path: 'src/bridge.js', old_string: 'a', new_string: '// 飞书 图片传输\nconst a = 1' }),
@@ -272,18 +282,17 @@ test('state: a pathless Chinese request binds to the latest edit when targets ar
   const receipts = receiptsFromRows(rows)
   const on = engineState([], rows, receipts, {
     controls: ['优化飞书桥接，增加图片与文件传输'],
-    synthesizeControls: true,
-    promoteLatest: false,
-    promoteUnmatched: false,
+    served: [1],
   })
   assert.ok(on.open.length + on.done.length > 0, 'the request owns an edit')
   const off = engineState([], rows, receipts, {
     controls: ['优化飞书桥接，增加图片与文件传输'],
-    synthesizeControls: false,
-    promoteLatest: false,
-    promoteUnmatched: false,
+    served: [],
   })
-  assert.equal(off.done.length + off.open.length + off.next.length + off.unknown.length, 0)
+  // Undeclared: the newest request still appears, but only as unverified — it
+  // never claims an edit it was not attributed to.
+  assert.equal(off.done.length + off.open.length + off.next.length, 0)
+  assert.equal(off.unknown.length, 1)
 })
 
 test('state: Chinese terms are available to requirement matching', () => {
@@ -339,7 +348,7 @@ test('state: a Chinese change request owns its edit', () => {
     result('t1', 'pass 5'),
   ])
   const state = asCheckpointState(engineState([], rows, receiptsFromRows(rows), {
-    controls: [requirement],
+    controls: [requirement], served: [1],
   }))
   assert.equal(state.done.length, 1)
   assert.match(state.done[0], /req#1/)
@@ -362,7 +371,7 @@ test('state: explicit empty controls do not promote runtime context to requireme
   assert.equal(state.done.length, 0)
 })
 
-test('state: unmatched-request promotion can be disabled', () => {
+test('state: an undeclared request is unverified, never done', () => {
   const rows = rowsOf([
     call('e1', 'edit', {
       file_path: 'src/format.js',
@@ -376,7 +385,7 @@ test('state: unmatched-request promotion can be disabled', () => {
     'Add buildJsonReport to src/report.js and run npm test.',
   ]
   const state = engineState([], rows, receiptsFromRows(rows), {
-    controls, promoteUnmatched: false,
+    controls, served: [1],
   })
   assert.equal(state.done.length, 1)
   assert.equal(state.next.length, 0)

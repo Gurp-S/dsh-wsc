@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { readSingle, SINGLE_PROMPT } from '../lib/single.js'
+
+test('single: relations and state are read from one answer', () => {
+  const read = readSingle(JSON.stringify({
+    relations: [
+      { key: 'src/report.js#retries', text: 'src/report.js: retries = 3', cites: [2], serves: [1] },
+    ],
+    done: [{ req: 1, why: 'retries added and npm test passed', check: 5 }],
+    open: [{ req: 2, why: 'test not rerun after the edit' }],
+    next: [{ text: 'rerun npm test', req: 2 }],
+  }), { controlCount: 2 })
+  assert.equal(read.relations.length, 1)
+  assert.equal(read.relations[0].key, 'src/report.js#retries')
+  assert.equal(read.state.done.length, 1)
+  assert.match(read.state.done[0], /check #5/)
+  assert.equal(read.state.open.length, 1)
+  assert.equal(read.state.next.length, 1)
+})
+
+test('single: an invented request number is dropped', () => {
+  const read = readSingle(JSON.stringify({
+    relations: [],
+    done: [{ req: 9, why: 'invented' }],
+    open: [{ req: 1, why: 'real' }],
+  }), { controlCount: 2 })
+  assert.equal(read.state.done.length, 0)
+  assert.equal(read.state.open.length, 1)
+})
+
+test('single: prose around the object is tolerated, junk is not', () => {
+  const wrapped = readSingle('here:\n{"relations":[],"done":[],"open":[],"next":[],"nextState":"none"}\nend',
+    { controlCount: 2 })
+  assert.equal(wrapped.state.nextState, 'none')
+  assert.equal(readSingle('nothing', { controlCount: 2 }), null)
+})
+
+test('single: the prompt states the verification rule and the one-line caps', () => {
+  assert.match(SINGLE_PROMPT, /errored, was aborted, or reported failures is NOT verification/)
+  assert.match(SINGLE_PROMPT, /no newline, no "\|", no markdown/)
+  assert.match(SINGLE_PROMPT, /\{relations\}/)
+})
+
+test('single: a request with no state is accounted for, not silent', () => {
+  const read = readSingle(JSON.stringify({
+    relations: [],
+    done: [{ req: 1, why: 'finished', check: 5 }],
+    open: [],
+    next: [],
+    omitted: [
+      { req: 2, why: 'superseded by req#1' },
+      { req: 1, why: 'already done, must not repeat' },
+      { req: 99, why: 'invented' },
+    ],
+    nextState: 'none',
+  }), { controlCount: 2 })
+  assert.deepEqual(read.state.omitted, ['req#2 (superseded by req#1)'])
+  assert.equal(read.state.done.length, 1)
+})
+
+test('single: the prompt requires an anchor for every number', () => {
+  assert.match(SINGLE_PROMPT, /append its anchor in square brackets inside the same line/)
+  assert.match(SINGLE_PROMPT, /passed\/scored\/total/)
+  assert.match(SINGLE_PROMPT, /"omitted"/)
+})
+
+test('single: an answered request is done, not omitted', () => {
+  const read = readSingle(JSON.stringify({
+    relations: [],
+    done: [],
+    open: [],
+    next: [],
+    omitted: [
+      { req: 1, why: 'answered in place: baseline was not full CSM' },
+      { req: 2, why: 'superseded by req#1' },
+    ],
+  }), { controlCount: 2 })
+  assert.equal(read.state.done.length, 1)
+  assert.match(read.state.done[0], /answered in place/)
+  assert.deepEqual(read.state.omitted, ['req#2 (superseded by req#1)'])
+})
