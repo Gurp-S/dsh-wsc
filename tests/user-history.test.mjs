@@ -137,3 +137,28 @@ test('passage: the newest request is restated above the derived head', () => {
   assert.match(text, /^Latest request \(u3\): "导出 CSV 并且保留表头"/)
   assert.ok(text.indexOf('Latest request') < text.indexOf('[当前的用户意图'))
 })
+
+test('passage: a restated request that was cut says so', () => {
+  const long = `添加 CSV 列。${'补充说明。'.repeat(60)}不要改任何文件。`
+  const text = renderPassage({
+    headText: '[当前的用户意图（压缩后）] - u5',
+    latestControl: long,
+    latestNumber: 5,
+    control: [], ledger: [], index: [], values: [], receipts: [], budget: 100000,
+  })
+  // An unmarked cut reads as a complete instruction, and what a cut removes is
+  // usually the trailing constraint. The reader must be told to look below.
+  assert.match(text, /… \[truncated; full text at u5\]/)
+  assert.ok(!text.includes('不要改任何文件。'), 'the tail is not in the restated line')
+})
+
+test('passage: a restated request that fits is quoted without a marker', () => {
+  const text = renderPassage({
+    headText: '[当前的用户意图（压缩后）] - u5',
+    latestControl: '加一列含税金额',
+    latestNumber: 5,
+    control: [], ledger: [], index: [], values: [], receipts: [], budget: 100000,
+  })
+  assert.doesNotMatch(text, /truncated/)
+  assert.match(text, /^Latest request \(u5\): "加一列含税金额"/)
+})
