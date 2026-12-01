@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
 import { resolveHome } from './lib/home.js'
 import { loadDshPackage } from './lib/resolve.js'
-import { adjust, decide, usedPercent } from './lib/timing.js'
+import { adjust, decide, thresholdPlan, usedPercent } from './lib/timing.js'
 import { selectCompactableRange } from './lib/range.js'
 import { admitCompaction } from './lib/admission.js'
 import { buildCheckpoint, buildSelectiveCheckpoint, buildVerificationState, mandatoryLowerBound } from './lib/checkpoint.js'
@@ -351,6 +351,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     super(ctx, { ...config, auto: false })
     this.pending = new WeakSet()
     this.notified = new WeakSet()
+    this.thresholdWarned = new WeakSet()
     this.cooldown = new Cooldown()
     this.toolAgents = new WeakSet()
     this.denoiseState = new Map()
@@ -1166,7 +1167,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         const effortValue = typeof effort === 'string' ? effort : settings.nosigReasoningEffort
         // The provider rejects an unknown effort before sending, which fails
         // every segment at once. An unrecognised value is dropped instead, so
-        // the request falls back to the provider default.
+        // the request falls back to the provider default. `off` follows the
+        // model's effort map; a deployment can map it to the provider-level
+        // `none` value to keep the JSON answer without reasoning tokens.
         const allowedEffort = ['off', 'low', 'high', 'max'].includes(effortValue) ? effortValue : ''
         try {
           for await (const chunk of this.ctx.llm.stream({
@@ -1225,6 +1228,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             controlCount: controlEntriesNow.length,
             relationsCap: settings.nosigSingleRelations,
             singleMaxTokens: settings.nosigSingleMaxTokens,
+            evidence: settings.nosigSingleEvidence !== false,
           })
           if (single.usable > 0 && single.single) {
             reduceResult = single.single
@@ -2074,8 +2078,26 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         : Math.max(1, Math.floor((working * settings.capacityPercent) / 100))
 
     let measurement = this.ctx.tokenMeter.measure(session)
-    const warnPercent = Math.round(settings.warnRatio * 100)
-    const forcePercent = Math.round(settings.forceRatio * 100)
+    const plan = thresholdPlan({
+      warnTokens: settings.warnTokens,
+      forceMarginRatio: settings.forceMarginRatio,
+      forceMarginTokens: settings.forceMarginTokens,
+      warnRatio: settings.warnRatio,
+      forceRatio: settings.forceRatio,
+      budget,
+      capacity,
+    })
+    const warnPercent = plan.warnPercent
+    const forcePercent = plan.forcePercent
+    if (settings.warnTokens > 0 && plan.mode === 'ratio' && !this.thresholdWarned.has(session)) {
+      // A 512K threshold on a 256K budget would silently fall back to the
+      // ratios; say so once instead of letting the deployment look configured.
+      this.thresholdWarned.add(session)
+      this.ctx.logger.info(
+        `wsc compaction: warnTokens ${settings.warnTokens} is not below the working budget ${budget}; `
+        + `using warnRatio/forceRatio ${warnPercent}/${forcePercent}`,
+      )
+    }
     const requested = this.pending.has(session)
     if (!requested && this.cooldown.active(session)) {
       // A failed compaction just left the history intact; retrying now would
@@ -2093,8 +2115,11 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         notified: this.notified.has(session),
         warnPercent,
         forcePercent,
+        warnTokens: plan.warnTokens,
+        forceTokens: plan.forceTokens,
       }),
       forcePercent,
+      plan.forceTokens,
     )
     let timing = decision()
     if (settings.mode === 'active' && settings.pruneBeforeCheckpoint && timing.action === 'capacity') {
@@ -2115,13 +2140,16 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
 
     if (timing.action === 'keep') {
       if (settings.mode === 'shadow') return
-      if (measurement.totalTokens * 100 < budget * warnPercent) {
+      const belowWarn = plan.warnTokens !== null
+        ? measurement.totalTokens < plan.warnTokens
+        : measurement.totalTokens * 100 < budget * warnPercent
+      if (belowWarn) {
         this.notified.delete(session)
         return
       }
       if (!timing.notify) return
       this.notified.add(session)
-      this.#notice(agent, timing, forcePercent)
+      this.#notice(agent, timing, plan)
       return
     }
 
@@ -2221,9 +2249,14 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     )
   }
 
-  #notice(agent, timing, forcePercent) {
+  #notice(agent, timing, plan) {
     const percent = usedPercent(timing.tokens, timing.capacity)
-    const text = `Context pressure ${percent}% (${timing.tokens} / ${timing.capacity} tokens). Forced compaction at ${forcePercent}% of capacity; compact_context triggers compaction on request.`
+    const hard = Number.isFinite(plan.forceTokens)
+      ? `${plan.forcePercent}% (${plan.forceTokens} tokens)`
+      : `${plan.forcePercent}% of capacity`
+    const text = `Context pressure ${percent}% (${timing.tokens} / ${timing.capacity} tokens). ` +
+      `Soft compaction threshold reached: continue to a natural break and call compact_context there; ` +
+      `forced at ${hard}.`
     agent.inject(
       createUserMessage({
         content: [{ type: 'text', text }],

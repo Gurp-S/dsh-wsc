@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import {
   LedgerJournal, activeEntries, anchorsOf, applyExtraction,
-  extInstruction, numberedSegment, renderLedger, segmentMessages, verifyExtraction,
+  extInstruction, numberedSegment, renderLedger, runSinglePass, segmentMessages, verifyExtraction,
 } from '../lib/nosig.js'
 
 const message = (role, text) => ({ role, content: [{ type: 'text', text }] })
@@ -692,4 +692,50 @@ test('nosig: cancellation stops the remaining segments and the retry pass', asyn
     (error) => error.code === 'ABORTED',
   )
   assert.equal(calls.length, 2, 'the third segment is never requested after cancellation')
+})
+
+test('nosig: a rate-limited single pass retries in place before falling back', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'wsc-single-'))
+  try {
+    const journal = new LedgerJournal(join(directory, 'session.jsonl'))
+    const waits = []
+    let calls = 0
+    const result = await runSinglePass([message('user', 'do the thing')], journal, {
+      callModel: async () => {
+        calls += 1
+        if (calls === 1) {
+          throw Object.assign(new Error('429: inference exceeds tpm/rpm limit'), { retryable: true })
+        }
+        return '{"relations":[]}'
+      },
+      wait: async (ms) => { waits.push(ms) },
+    })
+    assert.equal(calls, 2)
+    assert.equal(result.usable, 1)
+    assert.equal(result.retried, 1)
+    assert.deepEqual(waits, [2000])
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('nosig: a permanent single-pass failure is not retried', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'wsc-single-'))
+  try {
+    const journal = new LedgerJournal(join(directory, 'session.jsonl'))
+    let calls = 0
+    const result = await runSinglePass([message('user', 'do the thing')], journal, {
+      callModel: async () => {
+        calls += 1
+        throw Object.assign(new Error('400 invalid request'), { retryable: false })
+      },
+      wait: async () => {},
+    })
+    assert.equal(calls, 1)
+    assert.equal(result.usable, 0)
+    assert.equal(result.failed, 1)
+    assert.equal(result.retryable, false)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

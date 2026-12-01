@@ -39,6 +39,14 @@ export const Config = z.object({
   capacityTokens: live(z.number().step(1).min(1024), 100000),
   warnRatio: live(z.number().min(0.5).max(0.95), 0.8),
   forceRatio: live(z.number().min(0.5).max(0.99), 0.8),
+  // Absolute soft threshold in tokens. When positive and below the working
+  // budget it replaces warnRatio; the hard line is this threshold plus
+  // forceMarginRatio of the model window (or forceMarginTokens). This is how a
+  // deployment whose window does not fit a ratio sets "warn at 512K, force 3%
+  // of the window later" without the trigger drifting when the model changes.
+  warnTokens: live(z.number().step(1).min(0), 0),
+  forceMarginRatio: live(z.number().min(0).max(0.2), 0.03),
+  forceMarginTokens: live(z.number().step(1).min(0), 0),
   retainRatio: live(z.number().min(0).max(0.5), 0),
   // Share of the budget a compaction must reclaim before it is worth a full
   // selection round trip. 0.15 skips compactions that would reclaim almost
@@ -75,12 +83,17 @@ export const Config = z.object({
   nosigSinglePassMaxBytes: live(z.number().step(1).min(0), 2000000),
   nosigSingleRelations: live(z.number().step(1).min(10), 30),
   nosigSingleMaxTokens: live(z.number().step(1).min(1024), 65536),
+  // Prepared per-request evidence rows (edits, last check) before the
+  // single-pass prompt. The region A/B cut extraction output 24-50%, but the
+  // Aider chain and long-40 gates showed no total-cost gain, so it is off.
+  nosigSingleEvidence: live(z.boolean(), false),
   // Two-stage extraction. Map is per segment and cheap; reduce is one call that
   // writes the handoff. Off by default so existing profiles keep one stage.
   nosigReduce: live(z.boolean(), false),
-  // Reasoning effort for the map stage. The provider accepts only
-  // off/low/high/max; `low` is the cheapest that still follows the JSON shape.
-  // The reduce stage keeps the default effort — it is the only call that judges.
+  // Reasoning effort for the map stage. `low` is the measured default. `off`
+  // follows the model's effort map: map it to the provider-level `none` value
+  // in the model config to keep the JSON answer without reasoning tokens. The
+  // dsh model schema does not accept `none`/`minimal` as effort keys.
   nosigMapReasoningEffort: live(z.string(), 'low'),
   nosigReduceMaxTokens: live(z.number().step(1).min(1024), 8192),
   nosigReduceEntries: live(z.number().step(1).min(20), 400),
@@ -149,8 +162,9 @@ export const Config = z.object({
   passageRecent: live(z.boolean(), true),
   passageLatest: live(z.boolean(), true),
   // Reasoning effort for the nosig extraction call. Empty inherits the
-  // session's model effort; 'off' keeps the JSON answer without the reasoning
-  // tokens that dominate extraction output.
+  // session's model effort. `none`/`minimal` are provider-native values, but
+  // the dsh model schema does not expose them: configure `off` here and map
+  // `off` to `none` in the model's reasoningEfforts instead.
   nosigReasoningEffort: live(z.string(), ''),
   // Output budget of one selection request. A reasoning model spends part of it
   // on reasoning, so this is not a JSON-size cap.
@@ -240,6 +254,13 @@ export default class WscConfigService extends Service {
 
     const warnRatio = clamp(options.warnRatio, 0.5, 0.95, 0.8)
     const forceRatio = clamp(options.forceRatio, 0.5, 0.99, 0.8)
+    const warnTokens =
+      Number.isInteger(options.warnTokens) && options.warnTokens > 0 ? options.warnTokens : 0
+    const forceMarginRatio = clamp(options.forceMarginRatio, 0, 0.2, 0.03)
+    const forceMarginTokens =
+      Number.isInteger(options.forceMarginTokens) && options.forceMarginTokens > 0
+        ? options.forceMarginTokens
+        : 0
 
     this.value = Object.freeze({
       mode: options.mode === 'shadow' || options.mode === 'off' ? options.mode : 'active',
@@ -255,6 +276,9 @@ export default class WscConfigService extends Service {
           : 100000,
       warnRatio,
       forceRatio: Math.max(warnRatio, forceRatio),
+      warnTokens,
+      forceMarginRatio,
+      forceMarginTokens,
       retainRatio: clamp(options.retainRatio, 0, 0.5, 0),
       minReclaimRatio: clamp(options.minReclaimRatio, 0, 1, 0.15),
       selection: options.selection === 'basic' || options.selection === 'deterministic' ? options.selection : 'selective',
@@ -298,6 +322,7 @@ export default class WscConfigService extends Service {
       nosigSingleMaxTokens:
         Number.isInteger(options.nosigSingleMaxTokens) && options.nosigSingleMaxTokens >= 1024
           ? options.nosigSingleMaxTokens : 65536,
+      nosigSingleEvidence: options.nosigSingleEvidence === true,
       // An unsupported effort throws before the request is sent and fails every
       // segment, so a typo must degrade to the default rather than to nothing.
       nosigMapReasoningEffort: ['off', 'low', 'high', 'max'].includes(options.nosigMapReasoningEffort)

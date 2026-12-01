@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { decide, adjust, usedPercent } from '../lib/timing.js'
+import { decide, adjust, thresholdPlan, usedPercent } from '../lib/timing.js'
 import { buildCheckpoint, buildSelectiveCheckpoint } from '../lib/checkpoint.js'
 import {
   stripNoiseLines,
@@ -62,6 +62,58 @@ test('timing: an early capacity action degrades to a soft keep', () => {
   const hard = { tokens: 9000, capacity: 10000, action: 'capacity', notify: true }
   assert.equal(adjust(hard).action, 'capacity')
   assert.equal(adjust(hard), hard)
+})
+
+test('timing: an absolute threshold leaves a 3% window margin before the hard line', () => {
+  const plan = thresholdPlan({
+    warnTokens: 524288,
+    forceMarginRatio: 0.03,
+    budget: 872000,
+    capacity: 1000000,
+  })
+  assert.equal(plan.mode, 'tokens')
+  assert.equal(plan.warnTokens, 524288)
+  assert.equal(plan.forceTokens, 554288)
+  assert.equal(plan.warnPercent, 61)
+  assert.equal(plan.forcePercent, 64)
+
+  const at = (tokens) => decide(tokens, 872000, plan)
+  assert.deepEqual(at(524287), { tokens: 524287, capacity: 872000, action: 'keep', notify: false })
+  assert.equal(at(524288).notify, true)
+  assert.equal(at(524288).action, 'keep')
+  assert.equal(at(554287).action, 'keep')
+  assert.equal(at(554288).action, 'capacity')
+})
+
+test('timing: the hard margin can be pinned in tokens', () => {
+  const plan = thresholdPlan({
+    warnTokens: 524288,
+    forceMarginTokens: 8000,
+    budget: 872000,
+    capacity: 1000000,
+  })
+  assert.equal(plan.forceTokens, 532288)
+  assert.equal(plan.forcePercent, 62)
+})
+
+test('timing: a threshold above the working budget falls back to ratios', () => {
+  const plan = thresholdPlan({
+    warnTokens: 524288,
+    warnRatio: 0.8,
+    forceRatio: 0.85,
+    budget: 24576,
+    capacity: 32768,
+  })
+  assert.equal(plan.mode, 'ratio')
+  assert.equal(plan.warnPercent, 80)
+  assert.equal(plan.forcePercent, 85)
+})
+
+test('timing: adjust honors token hard lines over percentages', () => {
+  const soft = { tokens: 540000, capacity: 872000, action: 'capacity', notify: true }
+  assert.equal(adjust(soft, 64, 554288).action, 'keep')
+  const hard = { tokens: 560000, capacity: 872000, action: 'capacity', notify: true }
+  assert.equal(adjust(hard, 64, 554288).action, 'capacity')
 })
 
 test('timing: usedPercent truncates to one decimal', () => {

@@ -178,3 +178,40 @@ test('tsc diagnostics are grouped by file', () => {
   assert.match(out, /src\/a\.ts: 2/)
   assert.match(out, /src\/b\.ts: 1/)
 })
+
+test('CRLF command output keeps its body and summary', () => {
+  const crlf = [
+    '................                                                         [100%]',
+    '============================== warnings summary ===============================',
+    '  C:/pytest/cacheprovider.py:487: PytestCacheWarning: cache could not write',
+    '    config.cache.set("cache/nodeids", sorted(str(n) for n in self.cached_nodeids))',
+    '16 passed, 1 warning in 0.13s',
+  ].join('\r\n')
+  const out = runtimeDenoise(crlf, {
+    toolName: 'pwsh',
+    callId: 'crlf-1',
+    args: { command: 'py -3.11 -m pytest -q' },
+    state: createDenoiseState(),
+  })
+  assert.notEqual(out, null)
+  assert.match(out.text, /16 passed, 1 warning/)
+  assert.ok(out.text.length > 120, 'a CRLF log must not collapse to blank lines')
+})
+
+test('CRLF pytest failure block is still extracted', () => {
+  const log = [
+    '============================= test session starts =============================',
+    ...Array.from({ length: 120 }, (_, i) => `tests/test_${i}.py ....... [ ${i + 1}%]`),
+    '=================================== FAILURES ===================================',
+    '_________________________________ test_report __________________________________',
+    '>       assert report()["total"] == 500',
+    'E       AssertionError: 0 != 500',
+    '=========================== short test summary info ============================',
+    'FAILED tests/test_report.py::test_report - AssertionError: 0 != 500',
+    '========================= 79 passed, 1 failed in 1.2s =========================',
+  ].join('\r\n')
+  const out = compactCommandOutput('python -m pytest -q', log)
+  assert.match(out, /FAILED tests\/test_report\.py/)
+  assert.match(out, /79 passed, 1 failed/)
+  assert.match(out, /\[compacted pytest\]$/)
+})
