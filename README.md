@@ -12,7 +12,7 @@ WSC（Work State Compaction）是 DeepSeek Harness 的社区压缩后端，包�
 
 **具体的机制图：**
 
-![WSC 从会话事件生成检查点，并按序号回查相关证据](https://raw.githubusercontent.com/Gurp-S/dsh-wsc/main/docs/assets/compaction-flow.gif)
+![WSC 从会话事件生成检查点，并按序号回查相关证据](https://raw.githubusercontent.com/Gurp-S/dsh-wsc/main/docs/assets/compaction-flow.gif?v=2)
 
 ## 与 DSH 原生压缩的对照
 
@@ -41,6 +41,8 @@ WSC（Work State Compaction）是 DeepSeek Harness 的社区压缩后端，包�
 | 文件取值 | 8/8 | 8/8 | 8/8 |
 
 WSC 1.1.7 的优势是压缩后仍能按检查点找回依据：配置数值 8/8 对 0/8，整体 36/40 对 26/40。代价在压缩调用：每次交接输出约 8.8k token，其中约 92% 是推理，原生约 2.1k；总成本约为原生的 2.1 倍。弱项是历史决策（4/8），检索次数多、10 步内常收不了尾。1.1.7 的收口提示针对这一点，另有 6 局配对（6/6 对 3/6），样本仍小，未计入上表。
+
+完整分析（评测设计、按类型拆分、历史决策一栏为什么两边都低、成本口径与限制）：[压缩后精确依据的配对评测（2026-12-02）](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-02-e4/README.md)。
 
 ## 附带的上下文治理
 
