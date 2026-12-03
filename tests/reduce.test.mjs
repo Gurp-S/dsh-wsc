@@ -74,3 +74,12 @@ test('reduce: a failed check is named as the reason it is not done', () => {
   // the distinction the projection kept losing.
   assert.match(REDUCE_PROMPT, /errored, was aborted, or reported failures is NOT verification/)
 })
+
+test('reduce: maxRows raises the per-field cap, default stays six', () => {
+  const done = Array.from({ length: 8 }, (_, i) => ({ req: i + 1, why: `finished ${i + 1}` }))
+  const answer = JSON.stringify({ done, open: [], next: [], keep: [] })
+  const wide = parseReduce(answer, { controlCount: 8, keys: new Set(), maxRows: 12 })
+  assert.equal(wide.done.length, 8)
+  const narrow = parseReduce(answer, { controlCount: 8, keys: new Set() })
+  assert.equal(narrow.done.length, 6)
+})

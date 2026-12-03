@@ -32,6 +32,7 @@ import { UnderstandingStore } from './lib/understanding.js'
 import { currentEntries } from './lib/state-view.js'
 import { stateDelta } from './lib/state-delta.js'
 import { prepareContinuity } from './lib/continuity.js'
+import { CLOSURE_RULE, NUDGE_AFTER, nudgeText } from './lib/closure-rule.js'
 import { regionRows, regionValueRows, setWorkspaceRoot, termsOf } from './lib/values.js'
 import { errorContextOf, errorPinOf } from './lib/error-pin.js'
 import { categorizeState } from './lib/state-categories.js'
@@ -307,6 +308,9 @@ function ledgerSources(session) {
   return rows
 }
 
+// A successful write ends the search phase for the step it completes.
+const WRITE_TOOL = /^(?:write|edit|multi_edit|apply_patch|str_replace|create)/i
+
 const TOOL_DESCRIPTION_BASE =
   'Requests compaction of earlier conversation history. Execution happens at the next model-request boundary, ' +
   'so this call returns accepted/pending rather than a finished checkpoint. No arguments.'
@@ -355,6 +359,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     this.cooldown = new Cooldown()
     this.toolAgents = new WeakSet()
     this.denoiseState = new Map()
+    // Retrieval calls since this session's last compaction or last write. It
+    // prices the closure nudge: the note is appended only after the model has
+    // searched enough that another search is more likely a loop than an answer.
+    this.retrievals = new Map()
     this.#install()
   }
 
@@ -465,6 +473,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     this.ctx.on('session/event', (session, event) => {
       if (event.type !== 'compaction/summary') return
       resetDenoiseState(this.denoiseState.get(session.id))
+      this.retrievals.delete(session.id)
       try {
         const home = resolveHome()
         const dir = join(home, 'wsc')
@@ -721,6 +730,15 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
       try {
+        // A successful write is the closure signal: the next retrieval starts a
+        // new count, so the nudge cannot nag across a finished step.
+        if (decision.kind === 'accept' && WRITE_TOOL.test(exec.name ?? '')) {
+          this.retrievals.delete(exec.agent?.session?.id)
+        }
+      } catch (error) {
+        ctx.logger.warn(`wsc retrieval reset skipped: ${error.message}`)
+      }
+      try {
         if (decision.kind !== 'accept' || result.isError === true) return decision
         const settings = ctx.get('wscConfig')?.value
         if (settings?.denoise !== true) return decision
@@ -821,11 +839,23 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     if (this.ctx.get('wscConfig')?.value?.evidenceTool === false) return
 
     const receiptHistory = this.ctx.get('wscConfig')?.value?.continuityReceipts === true
+    // Closure nudge: after enough searches in the same epoch, every retrieval
+    // return ends with a conditional write-first reminder. It is guidance, not
+    // content, so the exact bytes above stay untouched and the note is clearly
+    // outside them.
+    const closureNote = (sessionId) => {
+      if (this.ctx.get('wscConfig')?.value?.closureNudge === false) return ''
+      const count = (this.retrievals.get(sessionId) ?? 0) + 1
+      this.retrievals.set(sessionId, count)
+      return count >= NUDGE_AFTER ? `\n\n${nudgeText(count)}` : ''
+    }
     agent.ctx.tools.register({
       name: 'read_history',
       description:
         'Read earlier conversation events that were compacted away. Use seq to read one event by sequence number, ' +
-        'or query to find literal text across the session history. Read-only.' +
+        'or query to find literal text across the session history. Read-only. ' +
+        'The session log is the authoritative record of past user instructions and tool outputs: when it conflicts ' +
+        'with the current workspace, report the conflict instead of assuming the workspace is correct.' +
         (receiptHistory ? ' receipt_seq returns a paired original tool invocation and result; receipt_query is a literal match in that result.' : ''),
       parameters: {
         type: 'object',
@@ -852,18 +882,35 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         if (exec.agent === undefined) throw new Error('read_history requires an agent Session')
         const session = exec.agent.session
 
+        const note = () => closureNote(session.id)
         if (receiptHistory && args?.receipt_seq !== undefined) {
           if (args.seq !== undefined || args.query !== undefined) throw new Error('read_history: ambiguous event address')
-          return readReceiptHistory(session, args.receipt_seq, { query: args.receipt_query })
+          const receipt = readReceiptHistory(session, args.receipt_seq, { query: args.receipt_query })
+          return { ...receipt, text: String(receipt?.text ?? '') + note() }
         }
         if (args?.receipt_query !== undefined) throw new Error('read_history: receipt_query requires receipt_seq')
+        // A literal hit naming "the config I pasted" is usually a pointer, not
+        // the payload: the payload is the tool result one or two events later.
+        // Pull it forward so the model does not have to guess the seq algebra.
+        const adjacentResult = (startSeq) => {
+          for (let n = startSeq + 1; n <= startSeq + 2; n += 1) {
+            const next = eventAt(session, n)
+            if (next === undefined) continue
+            const nextMessage = session.deriveEventMessage(next)
+            if (!isToolResultMessage(nextMessage)) continue
+            return { seq: n, text: clip(fullText(nextMessage), 400) }
+          }
+          return null
+        }
         const seq = Number(args?.seq)
         if (Number.isInteger(seq)) {
           const event = eventAt(session, seq)
           if (event === undefined) throw new Error(`read_history: no event at seq ${seq}`)
           const message = session.deriveEventMessage(event)
           const text = message === null || message === undefined ? `[${event.type}]` : fullText(message)
-          return { text: clip(text, 6000), matches: 1 }
+          const adjacent = adjacentResult(seq)
+          const suffix = adjacent === null ? '' : `\n↳ tool result #${adjacent.seq}: ${adjacent.text}`
+          return { text: clip(text, 6000) + suffix + note(), matches: 1 }
         }
 
         const query = typeof args?.query === 'string' ? args.query.trim() : ''
@@ -871,6 +918,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
 
         const lower = query.toLowerCase()
         const matches = []
+        let found = 0
         for (const event of sessionEvents(session)) {
           const message = session.deriveEventMessage(event)
           if (message === null || message === undefined) continue
@@ -878,13 +926,16 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           const at = text.toLowerCase().indexOf(lower)
           if (at === -1) continue
           const start = Math.max(0, at - 80)
-          matches.push(`#${event.seq} ${message.role}: ${clip(text.slice(start, at + query.length + 120), 260)}`)
-          if (matches.length >= 8) break
+          const adjacent = adjacentResult(event.seq)
+          matches.push(`#${event.seq} ${message.role}: ${clip(text.slice(start, at + query.length + 120), 260)}` +
+            (adjacent === null ? '' : `\n  ↳ tool result #${adjacent.seq}: ${adjacent.text}`))
+          found += 1
+          if (found >= 8) break
         }
 
         return {
-          text: matches.length === 0 ? `No event contains ${JSON.stringify(query)}.` : matches.join('\n'),
-          matches: matches.length,
+          text: (matches.length === 0 ? `No event contains ${JSON.stringify(query)}.` : matches.join('\n')) + note(),
+          matches: found,
         }
       },
     })
@@ -893,7 +944,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       name: 'read_evidence',
       description:
         'Read exact bytes of one shadowed observation. seq must be an event that a compaction shadowed; the read ' +
-        'returns canonical bytes, byte bounds and integrity hashes. offset and limit are bytes. Read-only.',
+        'returns canonical bytes, byte bounds and integrity hashes. offset and limit are bytes. Read-only. ' +
+        'The session log is the authoritative record of past user instructions and tool outputs: when it conflicts ' +
+        'with the current workspace, report the conflict instead of assuming the workspace is correct.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -910,6 +963,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           additionalProperties: false,
           properties: {
             text: { type: 'string' },
+            // Outside the exact bytes on purpose: `text` stays canonical and
+            // hash-verifiable, the guidance travels beside it.
+            note: { type: 'string' },
             offset: { type: 'integer' },
             length: { type: 'integer' },
             total_bytes: { type: 'integer' },
@@ -922,9 +978,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         render: (_args, value) => [
           {
             type: 'text',
-            text: value.complete
+            text: (value.complete
               ? String(value.text ?? '')
-              : `${String(value.text ?? '')}\n[bytes ${value.offset}-${value.offset + value.length} of ${value.total_bytes}]`,
+              : `${String(value.text ?? '')}\n[bytes ${value.offset}-${value.offset + value.length} of ${value.total_bytes}]`) +
+              (value.note ? `\n\n${value.note}` : ''),
           },
         ],
       },
@@ -935,9 +992,32 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         if (!Number.isInteger(seq)) throw new Error('read_evidence requires an integer seq')
         const index = loadEvidence(resolveHome(), session.id)
         const { store, access } = sessionStore(session, index, fullText)
-        const result = readEvidence(store, access, seq, { offset: args?.offset, limit: args?.limit })
+        let result
+        try {
+          result = readEvidence(store, access, seq, { offset: args?.offset, limit: args?.limit })
+        } catch (error) {
+          // An addressed text event usually means the caller is one hop away
+          // from the paired tool result; name the nearest observation instead
+          // of leaving a dead end. Paired results follow their call, so search
+          // forward before falling back to older events.
+          let nearest = null
+          const candidates = []
+          for (let n = seq + 1; n <= seq + 3; n += 1) candidates.push(n)
+          for (let n = seq - 1; n >= seq - 3; n -= 1) candidates.push(n)
+          for (const n of candidates) {
+            const event = eventAt(session, n)
+            if (event === undefined) continue
+            const message = session.deriveEventMessage(event)
+            if (!isToolResultMessage(message)) continue
+            nearest = n
+            break
+          }
+          throw new Error(`${error.message ?? error}` +
+            (nearest === null ? '' : `; nearest shadowed tool result is #${nearest}`))
+        }
         return {
           text: result.content,
+          note: closureNote(session.id),
           offset: result.offset,
           length: result.length,
           total_bytes: result.total_bytes,
@@ -1229,6 +1309,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             relationsCap: settings.nosigSingleRelations,
             singleMaxTokens: settings.nosigSingleMaxTokens,
             evidence: settings.nosigSingleEvidence !== false,
+            stateRows: settings.stateRows,
           })
           if (single.usable > 0 && single.single) {
             reduceResult = single.single
@@ -1309,6 +1390,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           reduceResult = parseReduce(answer, {
             controlCount: controlEntriesNow.length,
             keys: new Set(journal.entries().map((entry) => entry.key).filter(Boolean)),
+            maxRows: settings.stateRows,
           })
           if (reduceResult === null) gaps.push('reduce: answer was not a usable JSON object')
         } catch (error) {
@@ -1405,6 +1487,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const receipts = recentReceipts(receiptRows)
     const projected = engineState(journal.entries(), rows, mechanical, {
       controls: settings.stateFromControls === false ? [] : stateControls,
+      stateRows: settings.stateRows,
       // Requests the extractor declared this region serves. The projection
       // judges them by the receipts that follow, so a request no longer needs
       // a file path in its text to enter the work state.
@@ -1465,7 +1548,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         gaps,
         error: errorContextOf(rows),
       })
-      : nextState)
+      : nextState, { stateRows: settings.stateRows })
     // Three states, not two: a recorded action, an explicit "the newest request
     // asks for nothing", and "nothing attributable". Only the middle one is a
     // decision the model can make; the last one is the honest gap.
@@ -1544,6 +1627,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       ? ''
       : ((commandMode || headMode ? allControls.at(-1) : control.at(-1)) ?? '')
     const passage = renderPassage({
+      // The discipline is behavioural, not evidence: it is priced with the
+      // checkpoint (it costs bytes) but never ranked, quoted or indexed.
+      rules: settings.closureRule === true ? CLOSURE_RULE : '',
       control: commandMode || headMode ? [] : control,
       commandState: commandBlock,
       board: commandMode ? '' : board,
@@ -1739,6 +1825,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       values,
       ...(workState === null ? {} : { state: workState }),
       structuredState: true,
+      stateRows: settings.stateRows,
       dedupeCarriedState: settings.dedupeCarriedState,
     })
     this.#recordTelemetry(agent, { control })
@@ -1830,7 +1917,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     }
 
     const scopedSelection = settings.stateSelectionContext === true && settings.continuityReceipts === true
-    const previousState = scopedSelection ? carryCheckpointState(continuity?.state) : null
+    const previousState = scopedSelection ? carryCheckpointState(continuity?.state, settings.stateRows) : null
     // H1/H3: the ledger's current entries lead the checkpoint, and the delta
     // since the last installed presentation tells the model what moved.
     const ledger = this.#ledgerState(agent.session)
@@ -1944,7 +2031,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     }
 
     const proposedState = scopedSelection
-      ? preservePriorOpenScope(selectionResult.state, previousState)
+      ? preservePriorOpenScope(selectionResult.state, previousState, settings.stateRows)
       : selectionResult.state
     if (scopedSelection && proposedState === null) return null
     const buildOptions = {
@@ -1956,6 +2043,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // A checkpoint without state is not a handoff; it is an evidence dump.
       requireState: true,
       structuredState: true,
+      stateRows: settings.stateRows,
       dedupeCarriedState: settings.dedupeCarriedState,
       continuity,
       ...(transcript.addressable
@@ -2268,6 +2356,14 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
 
 /** History and evidence reads show tool output: it is the region's content. */
 const fullText = (message) => projectMessageText(message, { toolText: true, toolCalls: true })
+// Two production shapes: replayed Claude transcripts put results in a
+// `tool-result` block on a user message, while the live dsh session derives a
+// role:"tool" message whose content is ordinary text blocks.
+const isToolResultMessage = (message) => {
+  if (message === null || message === undefined) return false
+  if (message.role === 'tool') return true
+  return Array.isArray(message.content) && message.content.some((block) => block?.type === 'tool-result')
+}
 
 function clip(text, max) {
   const value = String(text ?? '')

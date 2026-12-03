@@ -5,6 +5,7 @@ import {
   capLedger, expandRates, indexText, ledgerSentences, nextText, receiptsText, renderPassage, stateText, valuesText, windowControl,
 } from '../lib/passage.js'
 import { historyIndex } from '../lib/evidence-index.js'
+import { CLOSURE_RULE, NUDGE_AFTER, nudgeText } from '../lib/closure-rule.js'
 
 const entry = (kind, text, seq = 1, status = 'active') => ({ id: `t${seq}`, rev: 1, kind, text, seq, status })
 const call = (id, name, args) => ({
@@ -115,6 +116,25 @@ test('passage: the ledger keeps one entry even when the cap admits none', () => 
   assert.equal(floored.omitted, 1)
   const unfloored = capLedger(ledger, 10, { valueFirst: true, floor: false })
   assert.equal(unfloored.entries.length, 0)
+})
+
+test('passage: runtime rules render last and are never treated as evidence', () => {
+  const ledger = [entry('constraint', 'keep this.', 1)]
+  const text = renderPassage({ control: ['do it'], ledger, budget: 4096, rules: CLOSURE_RULE })
+  assert.ok(text.endsWith(CLOSURE_RULE), 'the discipline is the last thing read before the request')
+  assert.ok(text.indexOf('Ledger (current)') < text.indexOf(CLOSURE_RULE))
+  const plain = renderPassage({ control: ['do it'], ledger, budget: 4096 })
+  assert.ok(!plain.includes(CLOSURE_RULE), 'off by default: no rule without the option')
+  assert.ok(!CLOSURE_RULE.includes('\n'), 'one paragraph, so it cannot be mistaken for a section')
+})
+
+test('closure nudge: fires after four retrievals and stays one conditional line', () => {
+  assert.equal(NUDGE_AFTER, 4)
+  const text = nudgeText(4)
+  assert.match(text, /已完成 4 次检索/)
+  assert.match(text, /若上面的结果已包含回答所需依据/)
+  assert.ok(!text.includes('\n'), 'one line: a multi-line note would read as evidence')
+  assert.ok(!nudgeText(5).includes('4 次'), 'the count names the actual number of searches')
 })
 
 test('passage: an empty ledger is stated, not silently dropped from the structure', () => {

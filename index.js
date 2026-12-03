@@ -157,10 +157,23 @@ export const Config = z.object({
   // Project requirements over the accumulated controls, not only the current
   // region. Off reproduces the pre-2026-11-21 region-only projection.
   stateFromControls: live(z.boolean(), true),
+  // Per-field row cap for done/open/next/unknown. The reference keeps six; a
+  // long session whose requests outnumber the cap loses rows, and the
+  // checkpoint is still far under its byte budget. 24 is the read-side maximum.
+  stateRows: live(z.number().step(1).min(1).max(24), 6),
   // A compact newest-edit block and a latest-request banner. Both are small;
   // off reproduces the ranked-ledger-only checkpoint.
   passageRecent: live(z.boolean(), true),
   passageLatest: live(z.boolean(), true),
+  // A one-sentence write-then-verify discipline at the end of every checkpoint
+  // (lib/closure-rule.js). The tail placement measured no effect on E4 T3
+  // (3/6 vs 3/6); it stays for the unmeasured mid-turn compaction path, off.
+  closureRule: live(z.boolean(), false),
+  // The measured form of the same discipline: after four retrievals in the
+  // same epoch, every retrieval return ends with a conditional reminder to
+  // write and verify instead of searching again. E4 T3: 6/6 vs 3/6 baseline,
+  // and 11/12 vs 4/12 across both statement-suffix batches.
+  closureNudge: live(z.boolean(), true),
   // Reasoning effort for the nosig extraction call. Empty inherits the
   // session's model effort. `none`/`minimal` are provider-native values, but
   // the dsh model schema does not expose them: configure `off` here and map
@@ -379,8 +392,13 @@ export default class WscConfigService extends Service {
           ? Math.min(24, options.commandDoneLines) : 3,
       passageWorkingset: options.payloadWorkingset === true || options.passageWorkingset === true,
       stateFromControls: options.stateFromControls !== false,
+      stateRows:
+        Number.isInteger(options.stateRows) && options.stateRows >= 1
+          ? Math.min(24, options.stateRows) : 6,
       passageRecent: options.passageRecent !== false,
       passageLatest: options.passageLatest !== false,
+      closureRule: options.closureRule === true,
+      closureNudge: options.closureNudge !== false,
       nosigReasoningEffort: typeof options.nosigReasoningEffort === 'string'
         ? options.nosigReasoningEffort.trim()
         : '',
