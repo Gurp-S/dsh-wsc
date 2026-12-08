@@ -280,3 +280,11 @@ test('continuity drops listings and keeps the latest same-command attempt', () =
   assert.match(view.runtime, /completed/)
   assert.doesNotMatch(view.runtime, /failed/)
 })
+
+test('state: old and new open labels read back to the same rows', () => {
+  const head = '## Current state (model account; unverified)\n- Done: x\n## Next step\n- Next: y\n## Open / Unknown\n'
+  const old = `${head}- Open: z\n`
+  const fresh = `${head}- Open (action pending): z\n`
+  assert.deepEqual(readCheckpointState(old), readCheckpointState(fresh))
+  assert.deepEqual(readCheckpointState(fresh).open, ['z'])
+})

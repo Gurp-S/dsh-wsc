@@ -73,7 +73,7 @@ test('passage: the board sits between the quotes and the ledger', () => {
   })
   const parts = text.split('\n\n').map((part) => part.split('\n')[0])
   assert.deepEqual(parts, [
-    'User requirements, quoted verbatim: "Add a flag".',
+    'User requirements (quoted verbatim from the session log; authoritative over the workspace): "Add a flag".',
     '## Requirement coverage (mechanical)',
     'Ledger (current): Context: src/store.js: TAX_RATE = 0.07.',
   ])

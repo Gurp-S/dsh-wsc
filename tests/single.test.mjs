@@ -60,8 +60,10 @@ test('single: a request with no state is accounted for, not silent', () => {
   assert.equal(read.state.done.length, 1)
 })
 
-test('single: the prompt requires an anchor for every number', () => {
-  assert.match(SINGLE_PROMPT, /append its anchor in square brackets inside the same line/)
+test('single: numbers keep a build anchor when known and never get a refusal marker', () => {
+  assert.match(SINGLE_PROMPT, /append that anchor in square brackets inside the same line/)
+  assert.match(SINGLE_PROMPT, /keep the relation without a bracket/)
+  assert.match(SINGLE_PROMPT, /never write "anchor missing"/)
   assert.match(SINGLE_PROMPT, /passed\/scored\/total/)
   assert.match(SINGLE_PROMPT, /"omitted"/)
 })

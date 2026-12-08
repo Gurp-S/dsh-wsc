@@ -106,16 +106,21 @@ export const Config = z.object({
   // decision to the section budget. The 800 default is the shipped behaviour.
   controlItemCap: live(z.number().step(1).min(0), 800),
   // Total byte cap on the passage's quoted control list. 0 keeps every request
-  // the way the reference does; 8000 bounds a long verbatim list.
-  controlMaxBytes: live(z.number().step(1).min(0), 8000),
+  // the way the reference does; a positive value bounds a long verbatim list.
+  // Shipped at 0: user wording is the one block that must survive whole, and
+  // on a 98-turn session every request together is still a few percent of the
+  // prompt the checkpoint replaces.
+  controlMaxBytes: live(z.number().step(1).min(0), 0),
   // An earlier request larger than this is omitted whole rather than letting
   // one pasted block crowd out newer requests. The newest request is always
   // kept verbatim; 0 disables the per-item bound.
   controlItemMaxBytes: live(z.number().step(1).min(0), 4000),
-  // Retention replaces the byte cap: the newest requests plus every still-open
-  // one stay verbatim, the rest point at an append-only log the engine writes
-  // from the real messages. Off means the old behaviour, every request quoted.
-  passageHead: live(z.boolean(), true),
+  // Retention mode for user requests. Off (shipped): every request is quoted
+  // verbatim in the user's own words. On: the newest requests plus every open
+  // one stay verbatim, derived intent is rendered above them, and the rest
+  // point at an append-only log. The derived intent paraphrased the very
+  // wording the checkpoint must preserve, so it is opt-in now.
+  passageHead: live(z.boolean(), false),
   // How many of the newest requests stay verbatim regardless of state. 3 covers
   // "the instruction, what it corrected, and the one before that".
   headVerbatimRecent: live(z.number().step(1).min(1), 3),
@@ -362,12 +367,12 @@ export default class WscConfigService extends Service {
       controlMaxBytes:
         Number.isInteger(options.controlMaxBytes) && options.controlMaxBytes >= 0
           ? options.controlMaxBytes
-          : 8000,
+          : 0,
       controlItemMaxBytes:
         Number.isInteger(options.controlItemMaxBytes) && options.controlItemMaxBytes >= 0
           ? options.controlItemMaxBytes
           : 4000,
-      passageHead: options.passageHead !== false,
+      passageHead: options.passageHead === true,
       headVerbatimRecent:
         Number.isInteger(options.headVerbatimRecent) && options.headVerbatimRecent >= 1
           ? options.headVerbatimRecent

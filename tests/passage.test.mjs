@@ -186,7 +186,7 @@ test('passage: old control messages are omitted whole and the cut is disclosed',
   assert.deepEqual(windowed.indices, [1, 2])
   assert.equal(windowed.omitted, 1)
   const text = renderPassage({ control: windowed.texts, controlOmitted: 1, budget: 4096 })
-  assert.match(text, /^User requirements, quoted verbatim: "b+" "c+"/)
+  assert.match(text, /^User requirements \(quoted verbatim from the session log; authoritative over the workspace\): "b+" "c+"/)
   assert.match(text, /1 earlier requests omitted; later instructions and the ledger carry their state\./)
 })
 
@@ -201,7 +201,7 @@ test('passage: state and the working set precede the ranked ledger', () => {
   })
   const lines = text.split('\n\n').map((part) => part.split('\n')[0])
   assert.deepEqual(lines, [
-    'User requirements, quoted verbatim: "add a flag".',
+    'User requirements (quoted verbatim from the session log; authoritative over the workspace): "add a flag".',
     '## Current state (model account; unverified)',
     '## Working set',
     'Ledger (current): Decision: keep the flag.',
@@ -213,7 +213,7 @@ test('passage: state and the working set precede the ranked ledger', () => {
 
 test('passage: control quotes are deduplicated and always first', () => {
   const text = renderPassage({ control: ['add a flag', 'add a flag', 'run tests'], ledger: [], budget: 4096 })
-  assert.equal(text, 'User requirements, quoted verbatim: "add a flag" "run tests".'
+  assert.equal(text, 'User requirements (quoted verbatim from the session log; authoritative over the workspace): "add a flag" "run tests".'
     + '\n\nLedger (current): (none extracted in this region).')
 })
 
@@ -316,4 +316,35 @@ test('passage: a rate with a different population is left alone', () => {
   const out = expandRates(rows)
   assert.equal(out[0].text, 'host pair: 5/5 both arms')
   assert.equal(out[1].text, 'board: 12/40 answered')
+})
+
+test('passage: a fact entry points at the shadowed bytes that carry it', () => {
+  const text = renderPassage({
+    control: ['check the config'],
+    ledger: [{ id: 'a', kind: 'fact', text: 'PORT=8443, MAX_RETRIES=5', status: 'active', sourceSeq: 2378, order: 1 }],
+    budget: 4096,
+  })
+  assert.match(text, /PORT=8443, MAX_RETRIES=5 \(read_evidence #2378\)\./)
+})
+
+test('passage: source pointers are capped to the newest eight entries', () => {
+  const ledger = Array.from({ length: 10 }, (_, index) => ({
+    id: `e${index}`, kind: 'fact', text: `val${index} = ${index}`, status: 'active',
+    sourceSeq: 100 + index, order: index,
+  }))
+  const text = renderPassage({ control: [], ledger, budget: 4096 })
+  assert.equal((text.match(/read_evidence #/g) ?? []).length, 8)
+  assert.doesNotMatch(text, /val0 = 0 \(read_evidence/)
+  assert.doesNotMatch(text, /val1 = 1 \(read_evidence/)
+  assert.match(text, /val9 = 9 \(read_evidence #109\)/)
+})
+
+test('passage: a stale anchor-missing marker never reaches the reader', () => {
+  const text = renderPassage({
+    control: [],
+    ledger: [{ id: 'a', kind: 'fact', text: 'PORT=8443, MAX_RETRIES=5 [anchor missing]', status: 'active', order: 1 }],
+    budget: 4096,
+  })
+  assert.doesNotMatch(text, /anchor missing/i)
+  assert.match(text, /MAX_RETRIES=5\./)
 })

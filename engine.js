@@ -1157,6 +1157,21 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       userNumbers.set(message, number)
       latestControlNo = number
     }
+    // Address the shadowed bytes a relation was read from, so the checkpoint
+    // can say "read_evidence #2378" instead of "anchor missing". Rows come from
+    // the event store; when the payload is the same sequence, position is the
+    // address; otherwise the projected text is the join key.
+    const seqByMessage = new Map()
+    const seqByText = new Map()
+    for (const row of rows) {
+      const text = projectMessageText(row.message).trim()
+      if (!seqByText.has(text)) seqByText.set(text, row.seq)
+    }
+    if (rows.length === messages.length) {
+      messages.forEach((message, index) => seqByMessage.set(message, rows[index].seq))
+    }
+    const seqOf = (message) =>
+      seqByMessage.get(message) ?? seqByText.get(projectMessageText(message).trim())
 
     const telemetry = { segments: 0, accepted: 0, rejected: 0, gaps: 0, mode: settings.nosigVerification }
     // `attempts` counts every request the extraction sent, including the ones
@@ -1303,7 +1318,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // region the window cannot hold, or for an answer that produced nothing.
       const dispatch = async (options) => {
         if (singlePass) {
-          const single = await runSinglePass(messages, journal, {
+          const attempt = () => runSinglePass(messages, journal, {
             ...options,
             controlCount: controlEntriesNow.length,
             relationsCap: settings.nosigSingleRelations,
@@ -1311,6 +1326,22 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             evidence: settings.nosigSingleEvidence !== false,
             stateRows: settings.stateRows,
           })
+          let single = await attempt()
+          // runSinglePass retries transport failures in place but returns at
+          // once when the answer is not a JSON object. At 512K-1M tokens that
+          // shape failure is usually a one-off; one more single call is far
+          // cheaper than the segmented fallback (which is also slower and, on
+          // the measured runs, produced a checkpoint without request state).
+          if (!(single.usable > 0 && single.single)
+              && single.gaps.some((gap) => gap.includes('not a JSON object'))) {
+            const retry = await attempt()
+            if (retry.usable > 0 && retry.single) {
+              telemetry.single = { ...(telemetry.single ?? {}), shapeRetried: true }
+              single = retry
+            } else {
+              single = { ...retry, gaps: [...single.gaps, ...retry.gaps] }
+            }
+          }
           if (single.usable > 0 && single.single) {
             reduceResult = single.single
             return single
@@ -1328,6 +1359,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       extraction = await dispatch({
         mode: settings.nosigVerification,
         labelOf: (message) => userNumbers.get(message),
+        seqOf,
         entries: settings.nosigEntryCap,
         revisions: settings.nosigRevisionCap,
         delta: settings.extractDelta === true,
