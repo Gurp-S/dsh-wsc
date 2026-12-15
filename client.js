@@ -271,7 +271,8 @@ window.__ModuleLoader__.load({
     const STATUS_POLL_IDLE_MS = 10 * 1000
     const STATUS_POLL_HIDDEN_MS = 30 * 1000
     const STATUS_HOLD_MS = 12 * 1000
-    const STATUS_STALE_MS = 10 * 60 * 1000
+    const STATUS_FETCH_TIMEOUT_MS = 5 * 1000
+    const STATUS_FAIL_LIMIT = 3
     // A segment call can legitimately take a minute; only past this point does
     // the line say the model has not answered yet.
     const STATUS_STALL_MS = 90 * 1000
@@ -294,6 +295,7 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexDirection: 'column',
         alignSelf: 'flex-start',
+        boxSizing: 'border-box',
         maxWidth: '100%',
         padding: '2px 10px 4px',
         borderRadius: 999,
@@ -349,81 +351,139 @@ window.__ModuleLoader__.load({
       const [now, setNow] = React.useState(() => Date.now())
       const live = status?.phase === 'running' || status?.phase === 'prepared'
 
-      // A ticker keeps the elapsed seconds moving between polls.
+      // Tick while anything is shown: live seconds move, and a terminal
+      // strip must still disappear after its hold even though polls stop
+      // mattering once the phase is final (now would otherwise freeze).
+      const hasStatus = status !== null
       React.useEffect(() => {
-        if (!live) return undefined
+        if (!hasStatus) return undefined
+        setNow(Date.now())
         const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => clearInterval(timer)
-      }, [live])
+      }, [hasStatus])
 
       React.useEffect(() => {
+        // Never carry the previous session's strip into a new session.
+        setStatus(null)
         if (typeof sessionId !== 'string' || sessionId === '') return undefined
         let stopped = false
         let timer
         let phase = null
+        let failures = 0
+        let controller = null
         const load = async () => {
+          controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+          const timeout = controller === null
+            ? undefined
+            : setTimeout(() => controller.abort(), STATUS_FETCH_TIMEOUT_MS)
           try {
             const response = await fetch(
               `${STATUS_URL}?sessionId=${encodeURIComponent(sessionId)}`,
-              { cache: 'no-store' },
+              { cache: 'no-store', signal: controller?.signal },
             )
-            if (!response.ok) return
+            if (!response.ok) throw new Error(`status ${response.status}`)
             const body = await response.json()
+            if (stopped) return
+            failures = 0
             phase = body?.status?.phase ?? null
-            if (!stopped) setStatus(body?.status ?? null)
+            setStatus(body?.status ?? null)
+            setNow(Date.now())
           } catch {
-            // A host without the status route simply renders no line.
+            if (stopped) return
+            failures += 1
+            phase = null
+            // Repeated failure (route gone, host down): hide the strip
+            // instead of showing a frozen phase, and back off below.
+            if (failures >= STATUS_FAIL_LIMIT) setStatus(null)
+          } finally {
+            clearTimeout(timeout)
+            controller = null
           }
         }
-        const loop = async () => {
-          await load()
+        const schedule = () => {
           if (stopped) return
           // Fast only while a compaction is live; an idle or hidden page
           // does not need a request every 1.5s forever.
-          const delay = typeof document !== 'undefined' && document.hidden
+          const delay = failures >= STATUS_FAIL_LIMIT
             ? STATUS_POLL_HIDDEN_MS
-            : phase === 'running' || phase === 'prepared'
-              ? STATUS_POLL_MS
-              : STATUS_POLL_IDLE_MS
+            : typeof document !== 'undefined' && document.hidden
+              ? STATUS_POLL_HIDDEN_MS
+              : phase === 'running' || phase === 'prepared'
+                ? STATUS_POLL_MS
+                : STATUS_POLL_IDLE_MS
           timer = setTimeout(loop, delay)
+        }
+        const loop = async () => {
+          await load()
+          schedule()
+        }
+        const onVisible = () => {
+          if (stopped || document.hidden) return
+          // Returning to the tab refreshes at once instead of waiting out
+          // the hidden-page poll interval with a stale strip.
+          clearTimeout(timer)
+          controller?.abort()
+          setNow(Date.now())
+          loop()
+        }
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVisible)
         }
         loop()
         return () => {
           stopped = true
           clearTimeout(timer)
+          controller?.abort()
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVisible)
+          }
         }
       }, [sessionId])
 
       if (status === null || status.sessionId !== sessionId) return null
-      const at = Date.parse(status.at ?? '')
-      const age = Number.isFinite(at) ? Math.max(0, now - at) : 0
-      if (!live && age > STATUS_HOLD_MS) return null
-      if (live && age > STATUS_STALE_MS) return null
-
-      const label = {
+      const labels = {
         running: t('statusRunning'),
         prepared: t('statusPrepared'),
         done: t('statusDone'),
         declined: t('statusDeclined'),
         cancelled: t('statusCancelled'),
-      }[status.phase]
-      if (label === undefined) return null
+      }
+      if (!Object.prototype.hasOwnProperty.call(labels, status.phase)) return null
+      const label = labels[status.phase]
+      const at = Date.parse(status.at ?? '')
+      // A corrupt timestamp cannot prove freshness: treat as expired.
+      if (!Number.isFinite(at)) return null
+      const age = Math.max(0, now - at)
+      if (!live && age > STATUS_HOLD_MS) return null
+      // A live phase never vanishes just for being old; past the stall
+      // point it says it is waiting for the model instead.
 
       const stalled = live && age > STATUS_STALL_MS
-      const seconds = Math.floor(age / 1000)
+      const startedAt = Date.parse(status.startedAt ?? '')
+      const elapsedSeconds = live && Number.isFinite(startedAt)
+        ? Math.floor(Math.max(0, now - startedAt) / 1000)
+        : undefined
       const from = formatTokens(status.fromTokens)
       const to = formatTokens(status.toTokens)
       const total = Number.isInteger(status.segmentsTotal) && status.segmentsTotal > 0
         ? status.segmentsTotal
         : 0
-      const done = Number.isInteger(status.segmentsDone) ? status.segmentsDone : 0
-      const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+      const done = total > 0 && Number.isInteger(status.segmentsDone)
+        ? Math.min(total, Math.max(0, status.segmentsDone))
+        : 0
+      const percent = status.phase === 'prepared' || status.phase === 'done'
+        ? 100
+        : total > 0
+          ? Math.min(100, Math.max(0, Math.round((done / total) * 100)))
+          : 0
 
       const parts = [label]
-      if (from !== undefined && live) parts.push(`${from} → …`)
-      else if (from !== undefined && to !== undefined) {
+      if (status.phase === 'running' && from !== undefined) parts.push(`${from} → …`)
+      else if ((status.phase === 'prepared' || status.phase === 'done')
+          && from !== undefined && to !== undefined) {
         parts.push(`${from} → ${to}`)
-        if (status.toTokens < status.fromTokens) {
+        if (status.phase === 'done'
+            && status.fromTokens > 0 && status.toTokens < status.fromTokens) {
           parts.push(`-${Math.round((1 - status.toTokens / status.fromTokens) * 100)}%`)
         }
       }
@@ -431,9 +491,10 @@ window.__ModuleLoader__.load({
       if (live && Number.isInteger(status.retried) && status.retried > 0) {
         parts.push(`${t('statusRetry')} ${status.retried}`)
       }
-      if (live) parts.push(`${seconds}s`)
+      if (elapsedSeconds !== undefined) parts.push(`${elapsedSeconds}s`)
       if (stalled) parts.push(t('statusWaiting'))
-      if (!live && Number.isInteger(status.accepted)) {
+      if (status.phase === 'done'
+          && Number.isInteger(status.accepted) && status.accepted > 0) {
         parts.push(`${status.accepted} ${t('statusEntries')}`)
       }
       if (!live && status.phase !== 'done'
@@ -447,7 +508,7 @@ window.__ModuleLoader__.load({
             h('div', {
               style: {
                 ...statusStyles.fill,
-                width: `${status.phase === 'done' ? 100 : percent}%`,
+                width: `${percent}%`,
                 background: dotColor,
               },
             }),
@@ -464,7 +525,12 @@ window.__ModuleLoader__.load({
         : null
 
       return h('div', { style: statusStyles.wrap, 'data-wsc-status': status.phase },
-        h('div', { style: statusStyles.bar, title: parts.join(' · ') },
+        h('div', {
+          style: statusStyles.bar,
+          title: parts.join(' · '),
+          role: 'status',
+          'aria-live': 'polite',
+        },
           h('div', { style: statusStyles.row },
             h('span', {
               style: {
@@ -528,7 +594,7 @@ window.__ModuleLoader__.load({
           tag.textContent = '@keyframes wsc-status-pulse{0%,100%{opacity:.35}50%{opacity:1}}'
             + '@keyframes wsc-status-sweep{0%{transform:translateX(-110%)}'
             + '100%{transform:translateX(320%)}}'
-            + '@media (prefers-reduced-motion: reduce){[data-wsc-status] *{animation:none!important}}'
+            + '@media (prefers-reduced-motion: reduce){[data-wsc-status] *{animation:none!important;transition:none!important}}'
           document.head.appendChild(tag)
           return () => { try { tag.remove() } catch { /* already gone */ } }
         }, 'wsc: status keyframes')

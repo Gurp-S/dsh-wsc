@@ -59,4 +59,13 @@ test('client: the status line is a simple strip with a live progress sweep', () 
   assert.doesNotMatch(source, /chevron/)
   assert.match(source, /prefers-reduced-motion/)
   assert.match(source, /statusWaiting/)
+  // Review fixes: terminal strip expires on its own ticker, tab return
+  // refreshes immediately, fetches time out and cancel on session switch,
+  // elapsed seconds come from startedAt, and the strip is a status region.
+  assert.match(source, /visibilitychange/)
+  assert.match(source, /AbortController/)
+  assert.match(source, /status\.startedAt/)
+  assert.match(source, /role: 'status'/)
+  assert.match(source, /transition:none!important/)
+  assert.doesNotMatch(source, /STATUS_STALE_MS/)
 })
