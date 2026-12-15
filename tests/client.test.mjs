@@ -68,4 +68,21 @@ test('client: the status line is a simple strip with a live progress sweep', () 
   assert.match(source, /role: 'status'/)
   assert.match(source, /transition:none!important/)
   assert.doesNotMatch(source, /STATUS_STALE_MS/)
+  // Frontend review round: single poll chain (visibility refresh queues
+  // instead of spawning, intentional aborts are not failures), terminal
+  // ticker stops, live strip caps at two hours, aria-live hears only the
+  // phase, elapsed rolls into minutes.
+  assert.match(source, /refreshQueued/)
+  assert.match(source, /AbortError/)
+  assert.match(source, /STATUS_LIVE_MAX_MS/)
+  assert.match(source, /formatElapsed/)
+  assert.match(source, /srOnly/)
+  // Settings: clearing a number writes nothing, inputs are controlled,
+  // unknown enum values show as themselves, warning/forced stay ordered,
+  // the form is re-asked for, and a synchronous mutate throw is caught.
+  assert.match(source, /raw === ''/)
+  assert.match(source, /unknownValue/)
+  assert.match(source, /thresholdHint/)
+  assert.match(source, /getForm/)
+  assert.match(source, /aria-label/)
 })

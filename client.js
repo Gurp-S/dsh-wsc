@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
         statusEntries: 'entries',
         statusRetry: 'retry',
         statusWaiting: 'waiting for the model',
+        unknownValue: 'not in list',
+        thresholdHint: 'Warning is above forced; saving either threshold adjusts the other so warning never exceeds forced.',
         feedback: 'Something off, or an idea? ',
         feedbackLink: 'Tell me on GitHub',
       },
@@ -91,6 +93,8 @@ window.__ModuleLoader__.load({
         statusEntries: '条',
         statusRetry: '重试',
         statusWaiting: '等待模型返回',
+        unknownValue: '不在列表中',
+        thresholdHint: '提醒阈值高于强制阈值；保存任一阈值时会自动调整另一个，保证提醒不高于强制。',
         feedback: '用得不顺手或有想法？',
         feedbackLink: '到 GitHub 反馈',
       },
@@ -108,8 +112,8 @@ window.__ModuleLoader__.load({
 
     const styles = {
       page: { padding: '8px 0 24px', display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 640 },
-      title: { color: 'var(--dsw-alias-label-primary)', fontSize: 16, fontWeight: 500, margin: '0 0 4px' },
-      intro: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, lineHeight: '20px', margin: '0 0 12px' },
+      title: { color: 'var(--dsw-alias-label-primary, inherit)', fontSize: 16, fontWeight: 500, margin: '0 0 4px' },
+      intro: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 13, lineHeight: '20px', margin: '0 0 12px' },
       row: {
         display: 'flex',
         alignItems: 'center',
@@ -118,29 +122,33 @@ window.__ModuleLoader__.load({
         padding: '10px 0',
         borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.18))',
       },
-      label: { color: 'var(--dsw-alias-label-primary)', fontSize: 14 },
-      desc: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12, marginTop: 2 },
+      label: { color: 'var(--dsw-alias-label-primary, inherit)', fontSize: 14 },
+      desc: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 12, marginTop: 2 },
       details: { marginTop: 14 },
       summary: {
-        color: 'var(--dsw-alias-label-primary)',
+        color: 'var(--dsw-alias-label-primary, inherit)',
         fontSize: 13,
         fontWeight: 600,
         cursor: 'pointer',
         padding: '6px 0',
       },
-      hint: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '18px', marginTop: 12 },
+      hint: { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: 12, lineHeight: '18px', marginTop: 12 },
       control: {
-        color: 'var(--dsw-alias-label-primary)',
-        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.12))',
         border: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3))',
         borderRadius: 6,
         padding: '4px 8px',
         fontSize: 13,
         minWidth: 160,
       },
+      srOnly: {
+        position: 'absolute', width: 1, height: 1, overflow: 'hidden',
+        clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap',
+      },
       number: {
-        color: 'var(--dsw-alias-label-primary)',
-        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary, inherit)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.12))',
         border: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3))',
         borderRadius: 6,
         padding: '4px 8px',
@@ -158,92 +166,175 @@ window.__ModuleLoader__.load({
         children)
     }
 
+    // Controlled number input: the draft follows the saved value whenever
+    // it changes elsewhere, clearing the box writes nothing, and blur
+    // always echoes the clamped value that was actually committed (or
+    // reverts to the saved value when the write fails).
+    function NumberField(props) {
+      const [draft, setDraft] = React.useState(String(props.value))
+      const focused = React.useRef(false)
+      React.useEffect(() => {
+        if (!focused.current) setDraft(String(props.value))
+      }, [props.value])
+      return h('input', {
+        style: styles.number,
+        type: 'number',
+        min: props.min,
+        max: Number.isFinite(props.max) ? props.max : undefined,
+        step: props.step,
+        'aria-label': props.ariaLabel,
+        value: draft,
+        onFocus: () => { focused.current = true },
+        onChange: (event) => setDraft(event.target.value),
+        onBlur: (event) => {
+          focused.current = false
+          const raw = event.target.value.trim()
+          const parsed = raw === '' ? NaN : Number(raw)
+          if (!Number.isFinite(parsed)) {
+            setDraft(String(props.value))
+            return
+          }
+          const committed = clamp(Math.round(parsed), props.min, props.max)
+          setDraft(String(committed))
+          Promise.resolve(props.onCommit(committed))
+            .catch(() => setDraft(String(props.value)))
+        },
+      })
+    }
+
     function Page(props) {
-      const form = props.form
       const t = props.t
-      const [snapshot, setSnapshot] = React.useState(() => readSnapshot(form))
+      // The form may not exist when the section first registers (profile
+      // still loading); keep re-asking instead of showing "unavailable"
+      // forever.
+      const [form, setForm] = React.useState(props.form)
+      const [snapshot, setSnapshot] = React.useState(() => readSnapshot(props.form))
       const [status, setStatus] = React.useState('')
+      const statusTimer = React.useRef(undefined)
+      const writeToken = React.useRef(0)
 
       React.useEffect(() => {
+        if (form !== undefined || typeof props.getForm !== 'function') return undefined
+        const retry = () => {
+          const found = props.getForm()
+          if (found !== undefined) setForm(found)
+        }
+        retry()
+        const timer = setInterval(retry, 2000)
+        return () => clearInterval(timer)
+      }, [form])
+
+      React.useEffect(() => {
+        setSnapshot(readSnapshot(form))
         if (form === undefined || typeof form.subscribe !== 'function') return undefined
         return form.subscribe(() => setSnapshot(readSnapshot(form)))
       }, [form])
 
+      React.useEffect(() => () => clearTimeout(statusTimer.current), [])
+
+      const feedback = h('p', { style: styles.hint }, t('feedback'),
+        h('a', {
+          href: 'https://github.com/Gurp-S/dsh-wsc/issues',
+          target: '_blank',
+          rel: 'noreferrer',
+          style: { color: 'inherit' },
+        }, t('feedbackLink')))
+
       if (snapshot === undefined || snapshot.value === undefined) {
-        return h('div', { style: styles.page }, h('div', { style: styles.intro }, t('unavailable')))
+        return h('div', { style: styles.page },
+          h('div', { style: styles.intro }, t('unavailable')),
+          feedback)
       }
 
       const value = snapshot.value
-      const write = (key, next) => {
-        if (form === undefined || typeof form.mutate !== 'function') return
+      const showStatus = (next) => {
+        setStatus(next)
+        clearTimeout(statusTimer.current)
+        statusTimer.current = setTimeout(() => setStatus(''), 3000)
+      }
+      // Accepts one [key, value] pair or a list of them (threshold pairs
+      // are written together). A synchronous throw from mutate is a
+      // failed save, not a crash; the returned promise rejects so inputs
+      // can revert to the saved value.
+      const write = (entries) => {
+        const list = Array.isArray(entries[0]) ? entries : [entries]
+        if (form === undefined || typeof form.mutate !== 'function') {
+          showStatus('failed')
+          return Promise.reject(new Error('form unavailable'))
+        }
+        const token = ++writeToken.current
         setStatus('')
-        Promise.resolve(form.mutate([{ op: 'set', path: [key], value: next }]))
-          .then(() => setStatus('saved'))
-          .catch(() => setStatus('failed'))
+        let result
+        try {
+          result = form.mutate(list.map(([key, next]) => ({ op: 'set', path: [key], value: next })))
+        } catch (error) {
+          showStatus('failed')
+          return Promise.reject(error)
+        }
+        return Promise.resolve(result).then(
+          () => { if (writeToken.current === token) showStatus('saved') },
+          (error) => {
+            if (writeToken.current === token) showStatus('failed')
+            throw error
+          },
+        )
       }
 
-      const mode = h(
-        'select',
-        { style: styles.control, value: value.mode ?? 'active', onChange: (event) => write('mode', event.target.value) },
-        h('option', { value: 'active' }, t('modeActive')),
-        h('option', { value: 'shadow' }, t('modeShadow')),
-        h('option', { value: 'off' }, t('modeOff')),
-      )
-
-      const verification = h(
-        'select',
-        {
-          style: styles.control,
-          value: value.nosigVerification ?? 'literal',
-          onChange: (event) => write('nosigVerification', event.target.value),
-        },
-        h('option', { value: 'literal' }, t('verifyLiteral')),
-        h('option', { value: 'cite' }, t('verifyCite')),
-        h('option', { value: 'quote' }, t('verifyQuote')),
-      )
-
-      const number = (key, min, max, step = 0.01, disabled = false) =>
-        h('input', {
-          style: styles.number,
-          type: 'number',
-          min,
-          max,
-          step,
-          disabled,
-          defaultValue: value[key],
-          onBlur: (event) => {
-            const parsed = Number(event.target.value)
-            if (Number.isFinite(parsed)) write(key, clamp(parsed, min, max))
+      // A stored value outside the option list (hand-edited profile) is
+      // shown as itself instead of a blank select, so the user can see
+      // what is actually configured before changing it.
+      const selectField = (key, actual, options, ariaLabel) => {
+        const known = options.some(([optionValue]) => optionValue === actual)
+        return h(
+          'select',
+          {
+            style: styles.control,
+            'aria-label': ariaLabel,
+            value: actual,
+            onChange: (event) => { write([key, event.target.value]).catch(() => {}) },
           },
-        })
+          known ? null : h('option', { value: actual }, `${actual} (${t('unknownValue')})`),
+          options.map(([optionValue, label]) => h('option', { value: optionValue }, label)),
+        )
+      }
 
-      const percent = (key, fallback, min = 0, max = 100) =>
-        h('input', {
-          style: styles.number,
-          type: 'number',
-          min,
-          max,
-          step: 1,
-          defaultValue: Math.round((value[key] ?? fallback) * 100),
-          onBlur: (event) => {
-            const parsed = Number(event.target.value)
-            if (Number.isFinite(parsed)) write(key, clamp(parsed, min, max) / 100)
-          },
-        })
+      const mode = selectField('mode', String(value.mode ?? 'active'), [
+        ['active', t('modeActive')],
+        ['shadow', t('modeShadow')],
+        ['off', t('modeOff')],
+      ], t('mode'))
 
-      const effort = h(
-        'select',
-        {
-          style: styles.control,
-          value: value.nosigReasoningEffort ?? '',
-          onChange: (event) => write('nosigReasoningEffort', event.target.value),
-        },
-        h('option', { value: '' }, t('effortInherit')),
-        h('option', { value: 'off' }, t('effortOff')),
-        h('option', { value: 'low' }, t('effortLow')),
-        h('option', { value: 'medium' }, t('effortMedium')),
-        h('option', { value: 'high' }, t('effortHigh')),
-      )
+      const verification = selectField('nosigVerification', String(value.nosigVerification ?? 'literal'), [
+        ['literal', t('verifyLiteral')],
+        ['cite', t('verifyCite')],
+        ['quote', t('verifyQuote')],
+      ], t('verify'))
+
+      const effort = selectField('nosigReasoningEffort', String(value.nosigReasoningEffort ?? ''), [
+        ['', t('effortInherit')],
+        ['off', t('effortOff')],
+        ['low', t('effortLow')],
+        ['medium', t('effortMedium')],
+        ['high', t('effortHigh')],
+      ], t('effort'))
+
+      const warnPercent = Math.round((value.warnRatio ?? 0.8) * 100)
+      const forcePercent = Math.round((value.forceRatio ?? 0.85) * 100)
+      // Warning above forced is meaningless (the engine raises forced to
+      // warning); saving either threshold pulls the other along so the
+      // pair the user sees is the pair that runs.
+      const warnField = h(NumberField, {
+        value: warnPercent, min: 50, max: 95, step: 1, ariaLabel: t('warn'),
+        onCommit: (percent) => write(percent > forcePercent
+          ? [['warnRatio', percent / 100], ['forceRatio', Math.min(99, percent) / 100]]
+          : [['warnRatio', percent / 100]]),
+      })
+      const forceField = h(NumberField, {
+        value: forcePercent, min: 50, max: 99, step: 1, ariaLabel: t('force'),
+        onCommit: (percent) => write(percent < warnPercent
+          ? [['forceRatio', percent / 100], ['warnRatio', percent / 100]]
+          : [['forceRatio', percent / 100]]),
+      })
 
       return h(
         'div',
@@ -251,18 +342,26 @@ window.__ModuleLoader__.load({
         h('h2', { style: styles.title }, t('title')),
         h('p', { style: styles.intro }, t('intro')),
         h(Row, { label: t('mode'), desc: t('modeDesc') }, mode),
-        h(Row, { label: t('warn'), desc: t('warnDesc') }, percent('warnRatio', 0.8, 50, 95)),
-        h(Row, { label: t('force'), desc: t('forceDesc') }, percent('forceRatio', 0.85, 50, 99)),
+        h(Row, { label: t('warn'), desc: t('warnDesc') }, warnField),
+        h(Row, { label: t('force'), desc: t('forceDesc') }, forceField),
+        warnPercent > forcePercent
+          ? h('p', { style: styles.hint }, t('thresholdHint'))
+          : null,
         h(Row, { label: t('effort'), desc: t('effortDesc') }, effort),
         h('details', { style: styles.details },
           h('summary', { style: styles.summary }, t('advanced')),
           h(Row, { label: t('effectiveWindow'), desc: t('effectiveWindowDesc') },
-            number('effectiveWindowTokens', 0, 1000000, 1000)),
+            // No upper bound: the schema is min(0) with no max, so the
+            // input must not invent a cap the engine does not have.
+            h(NumberField, {
+              value: value.effectiveWindowTokens ?? 512000,
+              min: 0, max: Infinity, step: 1000, ariaLabel: t('effectiveWindow'),
+              onCommit: (tokens) => write([['effectiveWindowTokens', tokens]]),
+            })),
           h(Row, { label: t('verify') }, verification),
           h('p', { style: styles.hint }, t('verifyHint'))),
-        status === '' ? null : h('p', { style: styles.hint }, t(status)),
-        h('p', { style: styles.hint }, t('feedback'),
-          h('a', { href: 'https://github.com/Gurp-S/dsh-wsc/issues', target: '_blank', rel: 'noreferrer', style: { color: 'inherit' } }, t('feedbackLink'))),
+        status === '' ? null : h('p', { style: styles.hint, role: 'status' }, t(status)),
+        feedback,
       )
     }
 
@@ -276,6 +375,9 @@ window.__ModuleLoader__.load({
     // A segment call can legitimately take a minute; only past this point does
     // the line say the model has not answered yet.
     const STATUS_STALL_MS = 90 * 1000
+    // A live strip older than this is a stuck record, not a compaction:
+    // hide it instead of pulsing forever.
+    const STATUS_LIVE_MAX_MS = 2 * 60 * 60 * 1000
     const statusStyles = {
       // Same width and centering as the goal bar and the todo panel, so the
       // left edge lines up with the composer column instead of the window.
@@ -300,8 +402,8 @@ window.__ModuleLoader__.load({
         padding: '2px 10px 4px',
         borderRadius: 999,
         border: '1px solid var(--dsw-alias-border-l1, rgba(128,128,128,0.3))',
-        background: 'var(--dsw-alias-bg-layer-2)',
-        color: 'var(--dsw-alias-label-secondary)',
+        background: 'var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.12))',
+        color: 'var(--dsw-alias-label-secondary, inherit)',
         font: 'inherit',
         fontSize: 12,
         lineHeight: '18px',
@@ -344,6 +446,10 @@ window.__ModuleLoader__.load({
       return `${thousands >= 100 ? thousands.toFixed(0) : thousands.toFixed(1)}k`
     }
 
+    const formatElapsed = (seconds) => seconds < 60
+      ? `${seconds}s`
+      : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+
     function StatusLine(props) {
       const sessionId = props.sessionId
       const t = props.t
@@ -351,16 +457,29 @@ window.__ModuleLoader__.load({
       const [now, setNow] = React.useState(() => Date.now())
       const live = status?.phase === 'running' || status?.phase === 'prepared'
 
-      // Tick while anything is shown: live seconds move, and a terminal
-      // strip must still disappear after its hold even though polls stop
-      // mattering once the phase is final (now would otherwise freeze).
-      const hasStatus = status !== null
+      // Tick only while the strip can still change: live seconds move,
+      // a terminal strip disappears after its hold, and a live record
+      // past the cap hides. After that the ticker stops instead of
+      // re-rendering every second forever.
+      const phase = status?.phase
+      const atMs = Date.parse(status?.at ?? '')
+      const startedMs = Date.parse(status?.startedAt ?? '')
       React.useEffect(() => {
-        if (!hasStatus) return undefined
+        if (phase === undefined || !Number.isFinite(atMs)) return undefined
+        const isLive = phase === 'running' || phase === 'prepared'
+        const capAt = isLive
+          ? Math.min(atMs + STATUS_LIVE_MAX_MS,
+              Number.isFinite(startedMs) ? startedMs + STATUS_LIVE_MAX_MS : Infinity)
+          : atMs + STATUS_HOLD_MS
         setNow(Date.now())
+        if (Date.now() > capAt) return undefined
         const timer = setInterval(() => setNow(Date.now()), 1000)
-        return () => clearInterval(timer)
-      }, [hasStatus])
+        const stop = setTimeout(() => {
+          setNow(Date.now())
+          clearInterval(timer)
+        }, Math.max(0, capAt - Date.now()) + 50)
+        return () => { clearInterval(timer); clearTimeout(stop) }
+      }, [phase, atMs, startedMs])
 
       React.useEffect(() => {
         // Never carry the previous session's strip into a new session.
@@ -371,11 +490,18 @@ window.__ModuleLoader__.load({
         let phase = null
         let failures = 0
         let controller = null
+        // Exactly one poll chain: a visibility refresh during an
+        // in-flight load queues one extra pass instead of spawning a
+        // second chain, and an intentional abort never counts as a
+        // failure (only a fetch timeout does).
+        let inFlight = false
+        let refreshQueued = false
         const load = async () => {
           controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+          let timedOut = false
           const timeout = controller === null
             ? undefined
-            : setTimeout(() => controller.abort(), STATUS_FETCH_TIMEOUT_MS)
+            : setTimeout(() => { timedOut = true; controller.abort() }, STATUS_FETCH_TIMEOUT_MS)
           try {
             const response = await fetch(
               `${STATUS_URL}?sessionId=${encodeURIComponent(sessionId)}`,
@@ -388,8 +514,9 @@ window.__ModuleLoader__.load({
             phase = body?.status?.phase ?? null
             setStatus(body?.status ?? null)
             setNow(Date.now())
-          } catch {
+          } catch (error) {
             if (stopped) return
+            if (!timedOut && error?.name === 'AbortError') return
             failures += 1
             phase = null
             // Repeated failure (route gone, host down): hide the strip
@@ -402,6 +529,7 @@ window.__ModuleLoader__.load({
         }
         const schedule = () => {
           if (stopped) return
+          clearTimeout(timer)
           // Fast only while a compaction is live; an idle or hidden page
           // does not need a request every 1.5s forever.
           const delay = failures >= STATUS_FAIL_LIMIT
@@ -414,16 +542,27 @@ window.__ModuleLoader__.load({
           timer = setTimeout(loop, delay)
         }
         const loop = async () => {
+          if (stopped) return
+          if (inFlight) { refreshQueued = true; return }
+          inFlight = true
           await load()
+          inFlight = false
+          if (stopped) return
+          if (refreshQueued) {
+            refreshQueued = false
+            loop()
+            return
+          }
           schedule()
         }
         const onVisible = () => {
           if (stopped || document.hidden) return
           // Returning to the tab refreshes at once instead of waiting out
-          // the hidden-page poll interval with a stale strip.
-          clearTimeout(timer)
-          controller?.abort()
+          // the hidden-page poll interval with a stale strip. The single
+          // chain absorbs this; nothing is aborted.
           setNow(Date.now())
+          if (inFlight) { refreshQueued = true; return }
+          clearTimeout(timer)
           loop()
         }
         if (typeof document !== 'undefined' && document.addEventListener) {
@@ -455,6 +594,9 @@ window.__ModuleLoader__.load({
       if (!Number.isFinite(at)) return null
       const age = Math.max(0, now - at)
       if (!live && age > STATUS_HOLD_MS) return null
+      const startedAtMs = Date.parse(status.startedAt ?? '')
+      if (live && (age > STATUS_LIVE_MAX_MS
+          || (Number.isFinite(startedAtMs) && now - startedAtMs > STATUS_LIVE_MAX_MS))) return null
       // A live phase never vanishes just for being old; past the stall
       // point it says it is waiting for the model instead.
 
@@ -491,7 +633,7 @@ window.__ModuleLoader__.load({
       if (live && Number.isInteger(status.retried) && status.retried > 0) {
         parts.push(`${t('statusRetry')} ${status.retried}`)
       }
-      if (elapsedSeconds !== undefined) parts.push(`${elapsedSeconds}s`)
+      if (elapsedSeconds !== undefined) parts.push(formatElapsed(elapsedSeconds))
       if (stalled) parts.push(t('statusWaiting'))
       if (status.phase === 'done'
           && Number.isInteger(status.accepted) && status.accepted > 0) {
@@ -528,9 +670,10 @@ window.__ModuleLoader__.load({
         h('div', {
           style: statusStyles.bar,
           title: parts.join(' · '),
-          role: 'status',
-          'aria-live': 'polite',
         },
+          // Screen readers hear phase changes only, not the per-second
+          // text churn of the visible strip.
+          h('span', { style: styles.srOnly, role: 'status', 'aria-live': 'polite' }, label),
           h('div', { style: statusStyles.row },
             h('span', {
               style: {
@@ -568,13 +711,14 @@ window.__ModuleLoader__.load({
               label: () => t('nav'),
               locale: NS,
               inject: () => {
-                let form
-                try {
-                  form = ctx.configForms.get(ENTRY)
-                } catch {
-                  form = undefined
+                const getForm = () => {
+                  try {
+                    return ctx.configForms.get(ENTRY)
+                  } catch {
+                    return undefined
+                  }
                 }
-                return { form, t }
+                return { form: getForm(), getForm, t }
               },
             },
             Page,
