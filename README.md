@@ -8,7 +8,7 @@ WSC（Work State Compaction）是 DeepSeek Harness 的社区压缩后端，包�
 
 例如：代码已经改到第二版，测试却只跑了一个测试替身。上下文里是「修改 `src/flags.py`，加入 `FEATURE_X`」和「测试通过」，模型摘要后可能变成「`src/flags.py` 已修改，测试通过」，之后无法确认它验证的是哪一版代码。WSC 的回执会写进检查点：「`src/flags.py` 已修改（#2）；测试 #81 通过，但 #81 只验证 synthetic suite，不验证 `src/flags.py`」，并把这条检查标成 `unknown`；检查点只剩一句「测试通过」时，也可以按 #81 通过 `read_evidence` 取回当时的原始命令和输出，确认它覆盖了哪些文件，避免把没验证过的改动当成已验证。
 
-[安装与试用](#安装与试用) · [检查点格式](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/checkpoint-format.md) · [评测场景与运行说明](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/README.md)
+[安装与试用](#安装与试用) · [检查点格式](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/checkpoint-format.md) · [评测场景与运行说明](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/README.md) · [反馈](https://github.com/Gurp-S/dsh-wsc/issues)
 
 **具体的机制图：**
 

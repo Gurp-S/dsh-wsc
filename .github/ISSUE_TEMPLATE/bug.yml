@@ -1,0 +1,32 @@
+name: Bug 反馈
+description: 压缩出问题、装不上、或行为不对时填这个
+labels: [bug]
+body:
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      placeholder: 例如 0.3.0-rc.2
+    validations:
+      required: true
+  - type: input
+    id: wsc-version
+    attributes:
+      label: dsh-wsc 插件版本
+      placeholder: 例如 1.1.8
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: 使用的模型
+      placeholder: 例如 deepseek-v4-flash
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 期望是什么、实际是什么；有报错或状态行文字请原样贴上
+    validations:
+      required: true

@@ -12,6 +12,9 @@
   "bugs": {
     "url": "https://github.com/Gurp-S/dsh-wsc/issues"
   },
+  "engines": {
+    "dsh": "*"
+  },
   "keywords": [
     "deepseek",
     "dsh",

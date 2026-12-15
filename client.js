@@ -68,6 +68,8 @@ window.__ModuleLoader__.load({
         statusOutput: 'Output',
         statusElapsed: 'Elapsed',
         statusUpdated: 'Updated',
+        feedback: 'Something off, or an idea? ',
+        feedbackLink: 'Tell me on GitHub',
       },
       zh: {
         nav: '上下文压缩',
@@ -129,6 +131,8 @@ window.__ModuleLoader__.load({
         statusOutput: '输出',
         statusElapsed: '已用',
         statusUpdated: '更新于',
+        feedback: '用得不顺手或有想法？',
+        feedbackLink: '到 GitHub 反馈',
       },
     }
 
@@ -319,6 +323,8 @@ window.__ModuleLoader__.load({
         h('p', { style: styles.hint }, t('verifyHint')),
         h('p', { style: styles.hint }, t('hint')),
         status === '' ? null : h('p', { style: styles.hint }, t(status)),
+        h('p', { style: styles.hint }, t('feedback'),
+          h('a', { href: 'https://github.com/Gurp-S/dsh-wsc/issues', target: '_blank', rel: 'noreferrer', style: { color: 'inherit' } }, t('feedbackLink'))),
       )
     }
 
