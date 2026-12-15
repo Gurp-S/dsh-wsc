@@ -154,14 +154,33 @@ test('history index: second compaction appends only new seqs', () => {
   assert.equal(index.get(9), 'c')
 })
 
-test('history index: prune deletes oldest files over the cap', () => {
+test('history index: prune deletes oldest history files, never evidence indexes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wsc-prune-'))
-  for (const [name, age] of [['old.jsonl', 1000], ['mid.jsonl', 2000], ['new.jsonl', 3000]]) {
+  // The evidence index is the oldest file in the dir; it authorizes
+  // read_evidence and must survive pruning at any cap.
+  for (const [name, age] of [['s0.jsonl', 500], ['old.history.jsonl', 1000], ['mid.history.jsonl', 2000], ['new.history.jsonl', 3000]]) {
     writeFileSync(join(dir, name), 'x'.repeat(100))
     utimesSync(join(dir, name), age, age)
   }
-  assert.equal(pruneIndexDir(dir, 150), 2)
-  assert.equal(existsSync(join(dir, 'old.jsonl')), false)
-  assert.equal(existsSync(join(dir, 'new.jsonl')), true, 'newest survives')
-  assert.equal(pruneIndexDir(dir, 150), 0, 'under cap: nothing removed')
+  assert.equal(pruneIndexDir(dir, 250), 2)
+  assert.equal(existsSync(join(dir, 's0.jsonl')), true, 'evidence index survives')
+  assert.equal(existsSync(join(dir, 'old.history.jsonl')), false)
+  assert.equal(existsSync(join(dir, 'new.history.jsonl')), true, 'newest history survives')
+  assert.equal(pruneIndexDir(dir, 250), 0, 'under cap: nothing removed')
+  assert.equal(pruneIndexDir(dir, 50), 1, 'even under the evidence size, only history goes')
+  assert.equal(existsSync(join(dir, 's0.jsonl')), true)
+})
+
+test('history index: rows from an older projection version are ignored and re-recordable', () => {
+  const home = mkdtempSync(join(tmpdir(), 'wsc-hist-'))
+  const dir = join(home, 'wsc', 'evidence')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 's1.history.jsonl'),
+    `${JSON.stringify({ seq: 3, text: 'stale projection' })}\n${JSON.stringify({ seq: 5, pv: 999, text: 'future' })}\n`)
+  assert.equal(loadHistoryIndex(home, 's1').size, 0, 'version mismatch: caller falls back to scanning')
+  assert.equal(recordHistoryIndex(home, 's1', [{ seq: 3, text: 'Fresh' }, { seq: 5, text: 'New' }]), 2,
+    'stale rows do not block re-recording the same seqs')
+  const index = loadHistoryIndex(home, 's1')
+  assert.equal(index.get(3), 'fresh')
+  assert.equal(index.get(5), 'new')
 })

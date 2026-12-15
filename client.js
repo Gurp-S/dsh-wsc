@@ -104,7 +104,8 @@ window.__ModuleLoader__.load({
 
     const readSnapshot = (form) => {
       try {
-        return form === undefined ? undefined : form.getSnapshot()
+        const snapshot = form === undefined || form === null ? undefined : form.getSnapshot()
+        return snapshot === null ? undefined : snapshot
       } catch {
         return undefined
       }
@@ -173,6 +174,7 @@ window.__ModuleLoader__.load({
     function NumberField(props) {
       const [draft, setDraft] = React.useState(String(props.value))
       const focused = React.useRef(false)
+      const draftAtFocus = React.useRef(undefined)
       React.useEffect(() => {
         if (!focused.current) setDraft(String(props.value))
       }, [props.value])
@@ -184,11 +186,22 @@ window.__ModuleLoader__.load({
         step: props.step,
         'aria-label': props.ariaLabel,
         value: draft,
-        onFocus: () => { focused.current = true },
+        onFocus: (event) => {
+          focused.current = true
+          draftAtFocus.current = event.target.value
+        },
         onChange: (event) => setDraft(event.target.value),
         onBlur: (event) => {
           focused.current = false
           const raw = event.target.value.trim()
+          // Untouched on blur writes nothing: the displayed percent is
+          // rounded (0.805 shows 81), so committing it back would drift
+          // the stored ratio, and a value changed elsewhere while the
+          // field was focused must not be overwritten by the stale draft.
+          if (event.target.value === draftAtFocus.current) {
+            setDraft(String(props.value))
+            return
+          }
           const parsed = raw === '' ? NaN : Number(raw)
           if (!Number.isFinite(parsed)) {
             setDraft(String(props.value))
@@ -196,6 +209,7 @@ window.__ModuleLoader__.load({
           }
           const committed = clamp(Math.round(parsed), props.min, props.max)
           setDraft(String(committed))
+          if (committed === props.value) return
           Promise.resolve(props.onCommit(committed))
             .catch(() => setDraft(String(props.value)))
         },
@@ -213,6 +227,13 @@ window.__ModuleLoader__.load({
       const statusTimer = React.useRef(undefined)
       const writeToken = React.useRef(0)
 
+      // Follow the form the host hands us: a profile switch or a late
+      // registration replaces props.form, and the page must not keep
+      // reading or writing the previous profile's form.
+      React.useEffect(() => {
+        if (props.form !== undefined) setForm(props.form)
+      }, [props.form])
+
       React.useEffect(() => {
         if (form !== undefined || typeof props.getForm !== 'function') return undefined
         const retry = () => {
@@ -222,7 +243,7 @@ window.__ModuleLoader__.load({
         retry()
         const timer = setInterval(retry, 2000)
         return () => clearInterval(timer)
-      }, [form])
+      }, [form, props.getForm])
 
       React.useEffect(() => {
         setSnapshot(readSnapshot(form))
@@ -240,7 +261,7 @@ window.__ModuleLoader__.load({
           style: { color: 'inherit' },
         }, t('feedbackLink')))
 
-      if (snapshot === undefined || snapshot.value === undefined) {
+      if (snapshot === undefined || snapshot === null || snapshot.value === undefined || snapshot.value === null) {
         return h('div', { style: styles.page },
           h('div', { style: styles.intro }, t('unavailable')),
           feedback)

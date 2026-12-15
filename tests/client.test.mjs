@@ -85,4 +85,10 @@ test('client: the status line is a simple strip with a live progress sweep', () 
   assert.match(source, /thresholdHint/)
   assert.match(source, /getForm/)
   assert.match(source, /aria-label/)
+  // Three-review round: blur without editing writes nothing (no percent
+  // drift, no overwriting external changes), a null snapshot is guarded,
+  // and the page follows a replaced props.form.
+  assert.match(source, /draftAtFocus/)
+  assert.match(source, /snapshot === null/)
+  assert.match(source, /\[props\.form\]/)
 })

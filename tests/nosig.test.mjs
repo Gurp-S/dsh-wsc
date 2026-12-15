@@ -246,6 +246,31 @@ test('nosig: a re-read constant keeps its key but takes the new value', () => {
   }
 })
 
+test('nosig: a value gaining an identity updates in place, keys stay dense', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'wsc-nosig-'))
+  try {
+    const file = join(directory, 'session.jsonl')
+    const journal = new LedgerJournal(file)
+    // First seen without an identity (keyed by text), later with one and a
+    // changed value: same row, same key, no duplicate and no skipped key.
+    journal.addValues([{ seq: 2, message: 2, label: 'TAX_RATE = 0.07', terms: [], text: 'TAX_RATE = 0.07' }])
+    journal.addValues([{ seq: 9, message: 4, identity: 'src/store.js#TAX_RATE', label: 'src/store.js: TAX_RATE = 0.08', terms: [], text: 'TAX_RATE = 0.08' }])
+    journal.addValues([{ seq: 10, message: 5, label: 'limit = 20', terms: [], text: 'limit = 20' }])
+    assert.equal(journal.values.length, 2)
+    assert.deepEqual(journal.values.map((row) => row.key), ['V1', 'V2'], 'no key skipped')
+    assert.equal(journal.values[0].text, 'TAX_RATE = 0.08')
+    // The new text alias resolves, and a reopened journal agrees.
+    journal.addValues([{ seq: 11, message: 6, label: 'again', terms: [], text: 'TAX_RATE = 0.08' }])
+    assert.equal(journal.values.length, 2)
+    const reopened = new LedgerJournal(file).load()
+    assert.equal(reopened.values.length, 2)
+    assert.deepEqual(reopened.values.map((row) => row.key), ['V1', 'V2'])
+    assert.equal(reopened.values[0].identity, 'src/store.js#TAX_RATE')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('nosig: receipts persist by edit seq and keep the later check', () => {
   const directory = mkdtempSync(join(tmpdir(), 'wsc-nosig-'))
   try {
