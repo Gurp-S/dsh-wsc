@@ -35,7 +35,7 @@ export const Config = z.object({
   capacityPercent: live(z.number().min(1).max(100), 100),
   // Working window cap in tokens. The pressure thresholds are shares of
   // min(model usable window, this cap); 0 keeps the model window unchanged.
-  effectiveWindowTokens: live(z.number().step(1).min(0), 256000),
+  effectiveWindowTokens: live(z.number().step(1).min(0), 512000),
   capacityTokens: live(z.number().step(1).min(1024), 100000),
   warnRatio: live(z.number().min(0.5).max(0.95), 0.8),
   forceRatio: live(z.number().min(0.5).max(0.99), 0.85),
@@ -127,9 +127,6 @@ export const Config = z.object({
   // A ledger with entries must never render as an empty section: keep the
   // highest-ranked claim even when the byte cap admits none.
   ledgerFloor: live(z.boolean(), true),
-  // When no request matched work in this region, name the latest actionable
-  // request as next instead of publishing a state block with no next line.
-  promoteLatestRequest: live(z.boolean(), true),
   // 'quotes' keeps every user request verbatim (shipped). 'command-state' keeps
   // the first real command and reduces later ones to deterministic status lines.
   controlMode: live(z.string(), 'quotes'),
@@ -287,7 +284,7 @@ export default class WscConfigService extends Service {
       effectiveWindowTokens:
         Number.isInteger(options.effectiveWindowTokens) && options.effectiveWindowTokens >= 0
           ? options.effectiveWindowTokens
-          : 256000,
+          : 512000,
       capacityTokens:
         Number.isInteger(options.capacityTokens) && options.capacityTokens >= 1024
           ? options.capacityTokens
@@ -378,7 +375,6 @@ export default class WscConfigService extends Service {
           ? options.headVerbatimRecent
           : 3,
       ledgerFloor: options.ledgerFloor !== false,
-      promoteLatestRequest: options.promoteLatestRequest !== false,
       controlMode: options.controlMode === 'command-state' ? 'command-state' : 'quotes',
       originMaxChars:
         Number.isInteger(options.originMaxChars) && options.originMaxChars >= 160
