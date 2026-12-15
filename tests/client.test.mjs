@@ -52,10 +52,11 @@ test('client: registers the settings page and the one-line status dock', async (
   assert.equal(status.order, 0)
 })
 
-test('client: the status line carries a live progress sweep and expandable detail', () => {
+test('client: the status line is a simple strip with a live progress sweep', () => {
   const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   assert.match(source, /wsc-status-sweep/)
-  assert.match(source, /aria-expanded/)
+  assert.doesNotMatch(source, /aria-expanded/)
+  assert.doesNotMatch(source, /chevron/)
   assert.match(source, /prefers-reduced-motion/)
   assert.match(source, /statusWaiting/)
 })

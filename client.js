@@ -48,12 +48,6 @@ window.__ModuleLoader__.load({
         statusEntries: 'entries',
         statusRetry: 'retry',
         statusWaiting: 'waiting for the model',
-        statusDetails: 'Details',
-        statusPhase: 'Phase',
-        statusUsage: 'Tokens',
-        statusOutput: 'Output',
-        statusElapsed: 'Elapsed',
-        statusUpdated: 'Updated',
         feedback: 'Something off, or an idea? ',
         feedbackLink: 'Tell me on GitHub',
       },
@@ -97,12 +91,6 @@ window.__ModuleLoader__.load({
         statusEntries: '条',
         statusRetry: '重试',
         statusWaiting: '等待模型返回',
-        statusDetails: '详情',
-        statusPhase: '阶段',
-        statusUsage: 'Token',
-        statusOutput: '输出',
-        statusElapsed: '已用',
-        statusUpdated: '更新于',
         feedback: '用得不顺手或有想法？',
         feedbackLink: '到 GitHub 反馈',
       },
@@ -302,7 +290,7 @@ window.__ModuleLoader__.load({
           + ' - 4 * var(--dsh-composer-dock-inset, 8px))',
         margin: '0 auto',
       },
-      button: {
+      bar: {
         display: 'flex',
         flexDirection: 'column',
         alignSelf: 'flex-start',
@@ -316,13 +304,11 @@ window.__ModuleLoader__.load({
         fontSize: 12,
         lineHeight: '18px',
         textAlign: 'left',
-        cursor: 'pointer',
         overflow: 'hidden',
       },
       row: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
       dot: { width: 6, height: 6, borderRadius: '50%', flex: 'none' },
       text: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-      chevron: { flex: 'none', opacity: 0.55, fontSize: 10, lineHeight: '12px' },
       track: {
         position: 'relative',
         height: 2,
@@ -347,24 +333,6 @@ window.__ModuleLoader__.load({
         opacity: 0.5,
         animation: 'wsc-status-sweep 0.9s linear infinite',
       },
-      panel: {
-        width: '100%',
-        boxSizing: 'border-box',
-        padding: '6px 12px',
-        borderRadius: 'var(--dsw-radius-lg, 12px)',
-        background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2))',
-        backdropFilter: 'var(--dsw-menu-backdrop-filter, none)',
-        boxShadow: 'var(--dsw-elevation-panel, none)',
-        color: 'var(--dsw-alias-label-secondary)',
-        fontSize: 12,
-        lineHeight: '18px',
-        whiteSpace: 'normal',
-        overflow: 'hidden',
-      },
-      panelRow: { display: 'flex', justifyContent: 'space-between', gap: 12 },
-      panelKey: { opacity: 0.65, flex: 'none' },
-      panelValue: { textAlign: 'right', wordBreak: 'break-word' },
-      panelMessage: { marginTop: 4, wordBreak: 'break-word' },
     }
 
     const formatTokens = (value) => {
@@ -378,35 +346,15 @@ window.__ModuleLoader__.load({
       const sessionId = props.sessionId
       const t = props.t
       const [status, setStatus] = React.useState(null)
-      const [expanded, setExpanded] = React.useState(false)
       const [now, setNow] = React.useState(() => Date.now())
-      const [flash, setFlash] = React.useState(false)
-      const lastDone = React.useRef(null)
-      const shownTokens = React.useRef(0)
-      const realTokens = React.useRef(0)
-      const realTokensAt = React.useRef(0)
       const live = status?.phase === 'running' || status?.phase === 'prepared'
 
-      // The poll is slow enough that a long segment looks frozen; a ticker keeps
-      // elapsed time moving, and the expanded token counter smoother.
+      // A ticker keeps the elapsed seconds moving between polls.
       React.useEffect(() => {
         if (!live) return undefined
-        const timer = setInterval(() => setNow(Date.now()), expanded ? 250 : 1000)
+        const timer = setInterval(() => setNow(Date.now()), 1000)
         return () => clearInterval(timer)
-      }, [live, expanded])
-
-      React.useEffect(() => {
-        const done = status?.segmentsDone
-        if (!live || !Number.isInteger(done)) return undefined
-        const previous = lastDone.current
-        lastDone.current = done
-        if (previous !== null && done > previous) {
-          setFlash(true)
-          const timer = setTimeout(() => setFlash(false), 300)
-          return () => clearTimeout(timer)
-        }
-        return undefined
-      }, [live, status?.segmentsDone])
+      }, [live])
 
       React.useEffect(() => {
         if (typeof sessionId !== 'string' || sessionId === '') return undefined
@@ -471,29 +419,6 @@ window.__ModuleLoader__.load({
       const done = Number.isInteger(status.segmentsDone) ? status.segmentsDone : 0
       const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
 
-      // Cumulative output tokens are written once per finished segment. Between
-      // segments the counter creeps forward at a steady pace so it shows work
-      // in progress instead of freezing, and resyncs to the exact value when
-      // the next segment lands. The creep is capped at roughly one segment.
-      const realOutput = Number.isInteger(status.outputTokens) ? status.outputTokens : undefined
-      let shownOutput = realOutput
-      if (realOutput !== undefined) {
-        if (realOutput < realTokens.current) {
-          realTokens.current = realOutput
-          realTokensAt.current = now
-          shownTokens.current = realOutput
-        } else if (realOutput > realTokens.current) {
-          realTokens.current = realOutput
-          realTokensAt.current = now
-        }
-        const creep = live && total > 0 && done < total
-          ? Math.min(2500, Math.max(0, (now - realTokensAt.current) / 1000) * 90)
-          : 0
-        shownTokens.current = Math.max(shownTokens.current, realOutput + creep)
-        shownOutput = Math.floor(shownTokens.current)
-      }
-      const count = (value) => Math.floor(value).toLocaleString('en-US')
-
       const parts = [label]
       if (from !== undefined && live) parts.push(`${from} → …`)
       else if (from !== undefined && to !== undefined) {
@@ -538,61 +463,19 @@ window.__ModuleLoader__.load({
           )
         : null
 
-      const detail = (key, value) => value === undefined
-        ? null
-        : h('div', { style: statusStyles.panelRow },
-            h('span', { style: statusStyles.panelKey }, key),
-            h('span', { style: statusStyles.panelValue }, value))
-      const details = expanded
-        ? h('div', { style: statusStyles.panel },
-            detail(t('statusPhase'), label),
-            detail(t('statusSeg'), total > 0 ? `${done}/${total}` : undefined),
-            detail(t('statusUsage'), from === undefined
-              ? undefined
-              : `${from} → ${to ?? '…'}`),
-            detail(t('statusOutput'), shownOutput === undefined
-              ? undefined
-              : `${live ? '≈ ' : ''}${count(shownOutput)}`),
-            detail(t('statusRetry'), Number.isInteger(status.retried) && status.retried > 0
-              ? String(status.retried)
-              : undefined),
-            detail(t('statusEntries'), !live && Number.isInteger(status.accepted)
-              ? String(status.accepted)
-              : undefined),
-            detail(live ? t('statusElapsed') : t('statusUpdated'), `${seconds}s`),
-            typeof status.message === 'string' && status.message !== ''
-              ? h('div', { style: statusStyles.panelMessage }, status.message)
-              : null,
-          )
-        : null
-
-      // Details open upward, above the capsule, like the todo panel; the dock
-      // grows away from the composer.
       return h('div', { style: statusStyles.wrap, 'data-wsc-status': status.phase },
-        details,
-        h('button', {
-          type: 'button',
-          style: statusStyles.button,
-          title: parts.join(' · '),
-          'aria-expanded': expanded,
-          'aria-label': `${parts.join(' · ')} (${t('statusDetails')})`,
-          onClick: () => setExpanded((value) => !value),
-        },
-        h('div', { style: statusStyles.row },
-          h('span', {
-            style: {
-              ...statusStyles.dot,
-              background: dotColor,
-              ...(live ? { animation: 'wsc-status-pulse 1.2s ease-in-out infinite' } : {}),
-            },
-          }),
-          h('span', {
-            style: { ...statusStyles.text, ...(flash ? { color: dotColor } : {}) },
-          }, parts.join(' · ')),
-          h('span', { style: statusStyles.chevron }, expanded ? '▾' : '▸'),
-        ),
-        track),
-        details)
+        h('div', { style: statusStyles.bar, title: parts.join(' · ') },
+          h('div', { style: statusStyles.row },
+            h('span', {
+              style: {
+                ...statusStyles.dot,
+                background: dotColor,
+                ...(live ? { animation: 'wsc-status-pulse 1.2s ease-in-out infinite' } : {}),
+              },
+            }),
+            h('span', { style: statusStyles.text }, parts.join(' · ')),
+          ),
+          track))
     }
 
     // The package is loaded through both its bundle entry and its engine
