@@ -18,7 +18,7 @@ import {
   parseSelectionRanges,
 } from './lib/selection.js'
 import { messageText as projectMessageText, toolResultOf } from './lib/projection.js'
-import { canonicalJson, digest, loadEvidence, read as readEvidence, recordEvidence, sessionStore } from './lib/evidence.js'
+import { canonicalJson, digest, loadEvidence, loadHistoryIndex, read as readEvidence, recordEvidence, recordHistoryIndex, sessionStore } from './lib/evidence.js'
 import { eventAt, sessionEvents } from './lib/session.js'
 import { readReceiptHistory } from './lib/receipt-history.js'
 import {
@@ -633,6 +633,15 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
                 return [{ seq, digest: digest(message), bytes: byteLength(canonicalJson(message)) }]
               }),
             )
+            recordHistoryIndex(
+              home,
+              session.id,
+              (data.shadowedSeqs ?? []).flatMap((seq) => {
+                const sourceEvent = eventAt(session, seq)
+                const message = sourceEvent === undefined ? null : session.deriveEventMessage(sourceEvent)
+                return message == null ? [] : [{ seq, text: projectMessageText(message) }]
+              }),
+            )
           } catch (error) {
             // The checkpoint is already confirmed; an index write failure is a
             // diagnostic, not a reason to lose billing, state or judgments.
@@ -919,7 +928,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         const lower = query.toLowerCase()
         const matches = []
         let found = 0
+        const historyIndex = loadHistoryIndex(resolveHome(), session.id)
         for (const event of sessionEvents(session)) {
+          const indexed = historyIndex.get(event.seq)
+          if (indexed !== undefined && !indexed.includes(lower)) continue
           const message = session.deriveEventMessage(event)
           if (message === null || message === undefined) continue
           const text = projectMessageText(message)

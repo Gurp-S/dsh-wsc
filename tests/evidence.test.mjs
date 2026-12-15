@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -16,6 +16,9 @@ import {
   exportSources,
   sha256Bytes,
   sessionStore,
+  recordHistoryIndex,
+  loadHistoryIndex,
+  pruneIndexDir,
 } from '../lib/evidence.js'
 
 const payload = { role: 'assistant', content: [{ type: 'text', text: 'the parser must reject an empty path' }] }
@@ -129,4 +132,36 @@ test('evidence: export writes content-addressed objects with a readable sibling'
   assert.equal(readFileSync(locator.file_path, 'utf8'), canonicalJson(payload))
   assert.ok(locator.readable_path.endsWith(`${locator.readable_sha256}.txt`))
   assert.equal(readFileSync(locator.readable_path, 'utf8'), 'the parser must reject an empty path')
+})
+
+test('history index: hits are lowercased, missing index falls back empty', () => {
+  const home = mkdtempSync(join(tmpdir(), 'wsc-hist-'))
+  assert.equal(loadHistoryIndex(home, 's1').size, 0, 'no index yet: caller scans')
+  assert.equal(recordHistoryIndex(home, 's1', [{ seq: 3, text: 'Alpha BETA' }, { seq: 5, text: 'gamma' }]), 2)
+  const index = loadHistoryIndex(home, 's1')
+  assert.equal(index.get(3), 'alpha beta')
+  assert.ok(index.get(3).includes('beta'), 'query hit without deriving the message')
+  assert.equal(index.has(4), false, 'unindexed seq still scanned live')
+})
+
+test('history index: second compaction appends only new seqs', () => {
+  const home = mkdtempSync(join(tmpdir(), 'wsc-hist-'))
+  recordHistoryIndex(home, 's1', [{ seq: 3, text: 'a' }, { seq: 5, text: 'b' }])
+  assert.equal(recordHistoryIndex(home, 's1', [{ seq: 5, text: 'b again' }, { seq: 9, text: 'c' }]), 1)
+  const index = loadHistoryIndex(home, 's1')
+  assert.equal(index.size, 3)
+  assert.equal(index.get(5), 'b', 'no duplicate row overwrote the first')
+  assert.equal(index.get(9), 'c')
+})
+
+test('history index: prune deletes oldest files over the cap', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wsc-prune-'))
+  for (const [name, age] of [['old.jsonl', 1000], ['mid.jsonl', 2000], ['new.jsonl', 3000]]) {
+    writeFileSync(join(dir, name), 'x'.repeat(100))
+    utimesSync(join(dir, name), age, age)
+  }
+  assert.equal(pruneIndexDir(dir, 150), 2)
+  assert.equal(existsSync(join(dir, 'old.jsonl')), false)
+  assert.equal(existsSync(join(dir, 'new.jsonl')), true, 'newest survives')
+  assert.equal(pruneIndexDir(dir, 150), 0, 'under cap: nothing removed')
 })
