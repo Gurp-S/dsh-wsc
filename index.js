@@ -38,7 +38,7 @@ export const Config = z.object({
   effectiveWindowTokens: live(z.number().step(1).min(0), 256000),
   capacityTokens: live(z.number().step(1).min(1024), 100000),
   warnRatio: live(z.number().min(0.5).max(0.95), 0.8),
-  forceRatio: live(z.number().min(0.5).max(0.99), 0.8),
+  forceRatio: live(z.number().min(0.5).max(0.99), 0.85),
   // Absolute soft threshold in tokens. When positive and below the working
   // budget it replaces warnRatio; the hard line is this threshold plus
   // forceMarginRatio of the model window (or forceMarginTokens). This is how a
@@ -271,7 +271,7 @@ export default class WscConfigService extends Service {
     }
 
     const warnRatio = clamp(options.warnRatio, 0.5, 0.95, 0.8)
-    const forceRatio = clamp(options.forceRatio, 0.5, 0.99, 0.8)
+    const forceRatio = clamp(options.forceRatio, 0.5, 0.99, 0.85)
     const warnTokens =
       Number.isInteger(options.warnTokens) && options.warnTokens > 0 ? options.warnTokens : 0
     const forceMarginRatio = clamp(options.forceMarginRatio, 0, 0.2, 0.03)
