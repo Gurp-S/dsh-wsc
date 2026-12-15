@@ -27,7 +27,7 @@ import {
 } from './lib/checkpoint-state.js'
 import { sha256Hex } from './lib/excerpts.js'
 import { confirm as confirmInstall, loadOperations, recordOperation } from './lib/publication.js'
-import { ResourceIO, checkEvidence } from './lib/resources.js'
+import { ResourceIO } from './lib/resources.js'
 import { UnderstandingStore } from './lib/understanding.js'
 import { currentEntries } from './lib/state-view.js'
 import { stateDelta } from './lib/state-delta.js'
@@ -561,6 +561,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         // hidden rather than whatever the log holds at that moment.
         // A failed export is reported and leaves no locators behind.
         let locators = {}
+        // One pass over the shadowed region: derive, canonical form, digest,
+        // byte count and projected text are computed once here and reused by
+        // the evidence/history index writes below. writeOnce already proves
+        // an existing file byte-equal (or fails), so re-reading every file to
+        // re-hash it would only repeat work this loop just did.
+        const shadowed = []
         try {
           const io = new ResourceIO()
           const sequences = data.shadowedSeqs ?? []
@@ -570,11 +576,14 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             if (sourceEvent === undefined) throw new Error('wsc: evidence_source_missing')
             const message = session.deriveEventMessage(sourceEvent)
             if (message === null || message === undefined) throw new Error('wsc: evidence_message_missing')
+            const canonical = canonicalJson(message)
+            const payload = Buffer.from(canonical)
+            const sha256 = sha256Hex(canonical)
             const file = join(dir, 'evidence', session.id, `${seq}.json`)
-            io.writeOnce(file, Buffer.from(canonicalJson(message)))
-            locators[seq] = { file_path: file, sha256: digest(message) }
+            io.writeOnce(file, payload)
+            locators[seq] = { file_path: file, sha256 }
+            shadowed.push({ seq, digest: sha256, bytes: payload.length, text: projectMessageText(message) })
           }
-          checkEvidence(io, { evidence: locators })
         } catch (error) {
           locators = {}
           record.evidenceExport = 'failed'
@@ -625,22 +634,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             recordEvidence(
               home,
               session.id,
-              (data.shadowedSeqs ?? []).flatMap((seq) => {
-                const sourceEvent = eventAt(session, seq)
-                if (sourceEvent === undefined) return []
-                const message = session.deriveEventMessage(sourceEvent)
-                if (message === null || message === undefined) return []
-                return [{ seq, digest: digest(message), bytes: byteLength(canonicalJson(message)) }]
-              }),
+              shadowed.map(({ seq, digest: sha256, bytes }) => ({ seq, digest: sha256, bytes })),
             )
             recordHistoryIndex(
               home,
               session.id,
-              (data.shadowedSeqs ?? []).flatMap((seq) => {
-                const sourceEvent = eventAt(session, seq)
-                const message = sourceEvent === undefined ? null : session.deriveEventMessage(sourceEvent)
-                return message == null ? [] : [{ seq, text: projectMessageText(message) }]
-              }),
+              shadowed.map(({ seq, text }) => ({ seq, text })),
             )
           } catch (error) {
             // The checkpoint is already confirmed; an index write failure is a
@@ -1175,16 +1174,23 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // address; otherwise the projected text is the join key.
     const seqByMessage = new Map()
     const seqByText = new Map()
-    for (const row of rows) {
-      const text = projectMessageText(row.message).trim()
-      if (!seqByText.has(text)) seqByText.set(text, row.seq)
-    }
     if (rows.length === messages.length) {
+      // Position is the address; the full-text key map would only duplicate
+      // the region in memory for a lookup that never happens.
       messages.forEach((message, index) => seqByMessage.set(message, rows[index].seq))
+    } else {
+      for (const row of rows) {
+        const text = projectMessageText(row.message).trim()
+        if (!seqByText.has(text)) seqByText.set(text, row.seq)
+      }
     }
     const seqOf = (message) =>
       seqByMessage.get(message) ?? seqByText.get(projectMessageText(message).trim())
 
+    // Mechanical receipts are read by the reduce stage and again by the
+    // passage assembly; compute the region scan once.
+    let mechanicalReceipts = null
+    const receiptsOnce = () => (mechanicalReceipts ??= receiptsFromRows(rows))
     const telemetry = { segments: 0, accepted: 0, rejected: 0, gaps: 0, mode: settings.nosigVerification }
     // `attempts` counts every request the extraction sent, including the ones
     // that never reached a stop finish (truncated, transport, non-JSON). Those
@@ -1422,7 +1428,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         const reduceInput = buildReduceInput({
           controls: controlEntriesNow,
           entries: journal.entries(),
-          receipts: receiptsFromRows(rows),
+          receipts: receiptsOnce(),
           entryLimit: settings.nosigReduceEntries,
         })
         const startedAt = Date.now()
@@ -1517,7 +1523,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       })
       : { active: ledgerEntries, archived: [] }
     const ledgerForPassage = scoped.active
-    const mechanical = receiptsFromRows(rows)
+    const mechanical = receiptsOnce()
     // The durable form cites session seqs; the region-position form feeds the
     // state projection, which matches within this region only.
     const receiptRows = settings.receiptSeq === true

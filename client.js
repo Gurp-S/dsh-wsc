@@ -280,6 +280,8 @@ window.__ModuleLoader__.load({
 
     const STATUS_URL = '/plugins/dsh-wsc/status'
     const STATUS_POLL_MS = 1500
+    const STATUS_POLL_IDLE_MS = 10 * 1000
+    const STATUS_POLL_HIDDEN_MS = 30 * 1000
     const STATUS_HOLD_MS = 12 * 1000
     const STATUS_STALE_MS = 10 * 60 * 1000
     // A segment call can legitimately take a minute; only past this point does
@@ -410,6 +412,7 @@ window.__ModuleLoader__.load({
         if (typeof sessionId !== 'string' || sessionId === '') return undefined
         let stopped = false
         let timer
+        let phase = null
         const load = async () => {
           try {
             const response = await fetch(
@@ -418,6 +421,7 @@ window.__ModuleLoader__.load({
             )
             if (!response.ok) return
             const body = await response.json()
+            phase = body?.status?.phase ?? null
             if (!stopped) setStatus(body?.status ?? null)
           } catch {
             // A host without the status route simply renders no line.
@@ -425,7 +429,15 @@ window.__ModuleLoader__.load({
         }
         const loop = async () => {
           await load()
-          if (!stopped) timer = setTimeout(loop, STATUS_POLL_MS)
+          if (stopped) return
+          // Fast only while a compaction is live; an idle or hidden page
+          // does not need a request every 1.5s forever.
+          const delay = typeof document !== 'undefined' && document.hidden
+            ? STATUS_POLL_HIDDEN_MS
+            : phase === 'running' || phase === 'prepared'
+              ? STATUS_POLL_MS
+              : STATUS_POLL_IDLE_MS
+          timer = setTimeout(loop, delay)
         }
         loop()
         return () => {
