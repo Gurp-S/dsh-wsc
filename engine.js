@@ -349,7 +349,7 @@ const describeTool = (settings) => {
  * pending request that the next `agent/pre-step` executes.
  */
 export default class WscCompactionEngine extends BasicCompactionEngine {
-  static inject = ['llm', 'tokenMeter', 'sessions', 'tools', 'wscConfig']
+  static inject = [...BasicCompactionEngine.inject, 'tools', 'wscConfig']
 
   constructor(ctx, config = {}) {
     super(ctx, { ...config, auto: false })

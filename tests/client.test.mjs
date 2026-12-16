@@ -92,3 +92,10 @@ test('client: the status line is a simple strip with a live progress sweep', () 
   assert.match(source, /snapshot === null/)
   assert.match(source, /\[props\.form\]/)
 })
+
+test('engine: inject inherits every host service the parent declares', () => {
+  const source = readFileSync(new URL('../engine.js', import.meta.url), 'utf8')
+  // Spreading the parent list keeps 0.2 and 0.3 (sessionProjections) both
+  // loadable and follows future host additions automatically.
+  assert.match(source, /static inject = \[\.\.\.BasicCompactionEngine\.inject, 'tools', 'wscConfig'\]/)
+})
