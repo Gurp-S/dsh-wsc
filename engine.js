@@ -370,6 +370,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
   constructor(ctx, config = {}) {
     super(ctx, { ...config, auto: false })
     this.pending = new WeakSet()
+    this.manual = new WeakSet()
     this.notified = new WeakSet()
     this.thresholdWarned = new WeakSet()
     this.cooldown = new Cooldown()
@@ -1069,7 +1070,11 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
    */
   async summarize(input, agent, signal) {
     const settings = this.ctx.get('wscConfig')?.value
-    if (settings === undefined || settings.mode !== 'active') return super.summarize(input, agent, signal)
+    const manual = agent?.session !== undefined && this.manual.has(agent.session)
+    if (settings === undefined) return super.summarize(input, agent, signal)
+    // An explicit /compact request is served by WSC even when automatic
+    // compaction is off; otherwise it silently publishes a native summary.
+    if (settings.mode !== 'active' && !manual) return super.summarize(input, agent, signal)
 
     if (settings.strategy === 'nosig') {
       const checkpoint = await this.#summarizeNosig(input, agent, signal, settings)
@@ -2420,6 +2425,63 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       `wsc compaction (${timing.action}): shadowed ${result.shadowedSeqs.length} surface nodes, ` +
         `~${result.shadowedTokenCount} tokens (reclaim ~${admission.reclaimTokens}, ${admission.reason})`,
     )
+  }
+
+  /**
+   * Manual `/compact` arrives through the shipped `compactNow`, which selects a
+   * range and calls `this.summarize`. Left inherited it bypassed the status
+   * strip, and `summarize` fell back to the native summarizer whenever
+   * `mode !== 'active'` — so an explicit request published a native checkpoint.
+   * Override it to keep the explicit path inside WSC and report its status.
+   */
+  async compactNow(agent, signal, sourceCommandId) {
+    const session = agent?.session
+    if (session === undefined) return super.compactNow(agent, signal, sourceCommandId)
+    this.manual.add(session)
+    let tokens = 0
+    try {
+      tokens = this.ctx.tokenMeter?.measure(session)?.totalTokens ?? 0
+    } catch { tokens = 0 }
+    writeStatus(session.id, {
+      phase: 'running',
+      fromTokens: tokens,
+      manual: true,
+      action: 'model',
+      segmentsDone: 0,
+      segmentsTotal: null,
+      accepted: 0,
+      retried: 0,
+      gaps: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      calls: 0,
+      toTokens: null,
+      message: '',
+      startedAt: new Date().toISOString(),
+    })
+    try {
+      const result = await super.compactNow(agent, signal, sourceCommandId)
+      writeStatus(session.id, {
+        phase: 'done',
+        manual: true,
+        action: 'model',
+        message: result === null ? 'No compactable history yet.' : '',
+        fromTokens: Number.isFinite(result?.shadowedTokenCount) ? result.shadowedTokenCount : tokens,
+        toTokens: result === null ? null : summaryTokens(this.ctx.tokenMeter, result.summary),
+      })
+      return result
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      writeStatus(session.id, {
+        phase: signal?.aborted === true ? 'cancelled' : 'declined',
+        manual: true,
+        action: 'model',
+        message: message.slice(0, 160),
+      })
+      throw error
+    } finally {
+      this.manual.delete(session)
+    }
   }
 
   #notice(agent, timing, plan) {

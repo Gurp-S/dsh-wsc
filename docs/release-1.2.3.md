@@ -92,3 +92,13 @@
 - 旧 profile 里的已删键（`omittedTopics: true` 等）**不会报错**：`Config` 是 `z.object`，未知键按 strip 丢弃；这些键从此不再生效。
 - 前端 Settings 页只暴露 `mode` / `warn` / `force` / `effort` / `effectiveWindow` / `verify` 六项，均未改动，UI 不受影响。
 - 测试：458 项，454 通过；4 项失败在纯净 1.2.1 基线同样失败（`/tmp` 路径下 workspace root 判定），与本次无关。
+
+## 六、手动压缩跳到原生：根因与修复
+
+**根因（两条）**：
+1. `summarize()` 在 `mode !== 'active'` 时直接 `super.summarize()`（原生摘要器）。运行 profile 里 `mode: off`，所以手动 `/compact` 产出的是原生风格检查点。
+2. WSC 引擎继承 `BasicCompactionEngine` 的 `compactNow`（`/compact` 走的就是它），没有覆写：既不走 `summarize` 的 WSC 分支跳转，也不写状态条。
+
+**修复**：覆写 `compactNow`，标记 `manual`；`summarize()` 对 manual 请求即使 `mode !== 'active'` 也走 WSC 路径；手动压缩同样写 running/done/cancelled 状态条（`manual: true`）。
+
+**配置提示**：`mode: off` 关闭的是自动压缩（`#maybeCompact` 早退）；手动请求现在不受影响。若要恢复自动压缩，把 profile 的 `mode` 改回 `active`。
