@@ -30,6 +30,19 @@ test('a read keeps its content and is marked current', () => {
   assert.doesNotMatch(items[0], /<content>|<path>/)
 })
 
+test('bodies=edited drops a read-only body but keeps a written body', () => {
+  const items = buildWorkingSet([
+    call('c1', 'read', { path: 'src/a.js' }),
+    result('c1', readOutput('src/a.js', 'export const a = 1')),
+    call('c2', 'write', { path: 'src/b.js', content: 'export const b = 2' }),
+  ], { bodies: 'edited' })
+  const text = items.join('\n')
+  assert.match(text, /src\/a\.js — read #0, unchanged since; 1 lines; body omitted \(read-only\)/)
+  assert.doesNotMatch(text, /export const a = 1/)
+  assert.match(text, /src\/b\.js — write #2, unchanged since/)
+  assert.match(text, /export const b = 2/)
+})
+
 test('an edit after the read makes the snapshot stale and drops its body', () => {
   const items = buildWorkingSet([
     call('c1', 'read', { path: 'src/a.js' }),

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
-  LedgerJournal, activeEntries, anchorsOf, applyExtraction,
+  LedgerJournal, NOSIG_EXT, activeEntries, anchorsOf, applyExtraction,
   extInstruction, numberedSegment, renderLedger, runSinglePass, segmentMessages, verifyExtraction,
 } from '../lib/nosig.js'
 
@@ -87,6 +87,25 @@ test('nosig: cite mode accepts provenance without an anchor match', () => {
   const parsed = { entries: [{ kind: 'decision', text: 'decision: rename to FEATURE_X', cites: [2] }] }
   const verified = verifyExtraction(parsed, segment, { mode: 'cite' })
   assert.equal(verified.entries.length, 1)
+})
+
+test('nosig: an uncited tool output is not guessed as the evidence address', () => {
+  const tool = {
+    role: 'user',
+    content: [{ type: 'tool-result', toolCallId: 'c1', content: [{ type: 'text', text: 'engine.js has the inject patch' }] }],
+  }
+  const user = message('user', 'engine.js was patched')
+  const numbered = numberedSegment([tool, user], { seqOf: (message) => (message === tool ? 100 : 200) })
+  const verified = verifyExtraction({
+    entries: [{ kind: 'fact', text: 'engine.js was patched', cites: [2] }],
+  }, numbered, { mode: 'literal' })
+  assert.equal(verified.entries.length, 1)
+  assert.equal(verified.entries[0].sourceSeq, undefined)
+  const toolCited = verifyExtraction({
+    entries: [{ kind: 'fact', text: 'engine.js has the inject patch', cites: [1] }],
+  }, numbered, { mode: 'literal' })
+  assert.equal(toolCited.entries[0].sourceSeq, 100)
+  assert.match(NOSIG_EXT, /cite the tool-result message/)
 })
 
 test('nosig: quote mode requires the exact supporting text', () => {

@@ -66,9 +66,10 @@ test('single: numbers keep a build anchor when known and never get a refusal mar
   assert.match(SINGLE_PROMPT, /never write "anchor missing"/)
   assert.match(SINGLE_PROMPT, /passed\/scored\/total/)
   assert.match(SINGLE_PROMPT, /"omitted"/)
+  assert.match(SINGLE_PROMPT, /cite the tool-result message/)
 })
 
-test('single: an answered request is done, not omitted', () => {
+test('single: the parser does not infer done from omitted wording', () => {
   const read = readSingle(JSON.stringify({
     relations: [],
     done: [],
@@ -79,7 +80,17 @@ test('single: an answered request is done, not omitted', () => {
       { req: 2, why: 'superseded by req#1' },
     ],
   }), { controlCount: 2 })
-  assert.equal(read.state.done.length, 1)
-  assert.match(read.state.done[0], /answered in place/)
-  assert.deepEqual(read.state.omitted, ['req#2 (superseded by req#1)'])
+  assert.equal(read.state.done.length, 0)
+  assert.deepEqual(read.state.omitted, [
+    'req#1 (answered in place: baseline was not full CSM)',
+    'req#2 (superseded by req#1)',
+  ])
+})
+
+test('single: the prompt owns compaction and answered completion', () => {
+  assert.match(SINGLE_PROMPT, /This handoff is itself the compaction/)
+  assert.match(SINGLE_PROMPT, /call compact_context/)
+  assert.match(SINGLE_PROMPT, /answered in place/)
+  assert.match(SINGLE_PROMPT, /Put both in done with check 0/)
+  assert.match(SINGLE_PROMPT, /Do not use omitted for answered-in-place requests/)
 })

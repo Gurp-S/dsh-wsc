@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { parseCheckpointState, renderCheckpointState } from '../lib/checkpoint-state.js'
-import { asCheckpointState, engineState, goalObjective, receiptsFromRows, recentChanges, requirementTerms } from '../lib/state.js'
+import {
+  asCheckpointState, engineState, goalObjective, notTrackedRows, receiptsFromRows, recentChanges,
+  requirementTerms,
+} from '../lib/state.js'
 
 const user = (text) => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (text) => ({ role: 'assistant', content: [{ type: 'text', text }] })
@@ -431,4 +434,33 @@ test('state: the state reader accepts what a configured cap publishes', () => {
   assert.equal(parseCheckpointState({ ...state, done: rows(25) }), null)
   const rendered = renderCheckpointState(state)
   assert.match(rendered, /row 12/)
+})
+
+test('state: long rows keep an explicit truncation marker', () => {
+  const long = 'x'.repeat(250)
+  const state = asCheckpointState({ done: [long], open: [], next: [], unknown: [] })
+  assert.equal(state.done[0].length, 200)
+  assert.ok(state.done[0].endsWith('…'))
+})
+
+test('state: omitted requests become separate diagnostic rows', () => {
+  const omitted = [
+    'req#1 (单字“继续”，无独立工作)',
+    'req#2 (错误日志，已修复)',
+    'req#3 (卡片 JSON 已修复)',
+    'req#4 (归属问题已答复)',
+    'req#5 (时效性已说明)',
+    'req#9 (桥接完整度分析)',
+  ]
+  const rows = notTrackedRows(omitted, 6)
+  assert.equal(rows.length, 6)
+  assert.ok(rows.every((row) => row.startsWith('Not tracked: req#')))
+  assert.equal(rows.at(-1), 'Not tracked: req#9 (桥接完整度分析)')
+})
+
+test('state: omitted rows disclose a row-cap overflow', () => {
+  const omitted = Array.from({ length: 8 }, (_, i) => `req#${i + 1} (reason)`)
+  const rows = notTrackedRows(omitted, 6)
+  assert.equal(rows.length, 6)
+  assert.match(rows.at(-1), /^Not tracked: 3 further requests not listed/)
 })

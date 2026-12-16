@@ -28,6 +28,44 @@ test('a read with no later touch quotes its own role', () => {
   assert.match(text, /role: "Checking the planner resolver\."/)
 })
 
+test('bodies=edited drops read-only bodies and keeps edited bodies', () => {
+  const text = buildWorkingSet([
+    ...readThenEdit(),
+    asst('Reading config.', call('c9', 'read', { path: 'config.yml' })),
+    result('c9', 'provider: test'),
+  ], { bodies: 'edited' }).join('\n')
+  assert.doesNotMatch(text, /provider: test/)
+  assert.match(text, /config\.yml — read #3/)
+  assert.match(text, /body omitted \(read-only\)/)
+  assert.match(text, /line two/)
+  assert.match(text, /edited #2/)
+})
+
+test('bodies=edited keeps a written file body', () => {
+  const text = buildWorkingSet([
+    asst('Writing the file.', call('w1', 'write', { path: 'src/new.js', content: 'export const x = 1' })),
+  ], { bodies: 'edited' }).join('\n')
+  assert.match(text, /src\/new\.js — write #0/)
+  assert.match(text, /export const x = 1/)
+})
+
+test('bodies=current omits a stale edited body but keeps the edit delta', () => {
+  const text = buildWorkingSet(readThenEdit(), { bodies: 'current' }).join('\n')
+  assert.doesNotMatch(text, /line two/)
+  assert.match(text, /body omitted \(stale\)/)
+  assert.match(text, /edited #2 \(\+1\/−1\): "line 1"/)
+})
+
+test('bodies=current keeps a body after a re-read incorporates the edit', () => {
+  const text = buildWorkingSet([
+    ...readThenEdit(),
+    asst('Re-reading.', call('c3', 'read', { path: 'src/planner.js' })),
+    result('c3', 'line 1\nline two'),
+  ], { bodies: 'current' }).join('\n')
+  assert.match(text, /line 1/)
+  assert.doesNotMatch(text, /body omitted/)
+})
+
 test('the role line follows the latest touch, not the read', () => {
   const text = buildWorkingSet([
     ...readThenEdit(),

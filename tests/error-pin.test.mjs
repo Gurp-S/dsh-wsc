@@ -51,6 +51,20 @@ test('error pin: the newest actionable failure wins, environmental noise is skip
   assert.match(pin, /Error: first failure/)
 })
 
+test('error pin: actionable mode hides failures with no address or command', () => {
+  const text = 'Traceback (most recent call last):\n  File "src/report.js", line 2\n'
+  assert.match(errorPinOf([resultRow(1, text)]), /^## Unresolved error/)
+  assert.equal(errorPinOf([resultRow(1, text)], { requireActionable: true }), '')
+  const call = {
+    seq: 0,
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool-call', id: 'c2', name: 'bash', arguments: '{"command":"npm test"}' }],
+    },
+  }
+  assert.match(errorPinOf([call, resultRow(2, 'Error: boom')], { requireActionable: true }), /Error: boom/)
+})
+
 test('path helpers: spill, temp scratch and run transcripts are environmental', () => {
   assert.equal(isEnvironmentalPath(spill), true)
   assert.equal(isEnvironmentalPath('C:\\run\\out\\round-37.jsonl'), true)

@@ -82,4 +82,26 @@ test('reduce: maxRows raises the per-field cap, default stays six', () => {
   assert.equal(wide.done.length, 8)
   const narrow = parseReduce(answer, { controlCount: 8, keys: new Set() })
   assert.equal(narrow.done.length, 6)
+  assert.deepEqual(narrow.done.map((row) => /^req#(\d+)/.exec(row)?.[1]), ['3', '4', '5', '6', '7', '8'])
+  assert.match(narrow.unknown[0], /State row cap: omitted 2 earlier done: req#1, req#2/)
+})
+
+test('reduce: the prompt owns compaction and answered completion', () => {
+  assert.match(REDUCE_PROMPT, /This handoff is itself the compaction/)
+  assert.match(REDUCE_PROMPT, /call compact_context/)
+  assert.match(REDUCE_PROMPT, /answered in place/)
+  assert.match(REDUCE_PROMPT, /Put both in done with check 0/)
+})
+
+test('reduce: omitted wording is not reclassified as done', () => {
+  const parsed = parseReduce(JSON.stringify({
+    done: [],
+    open: [],
+    next: [],
+    omitted: [{ req: 1, why: 'answered in place' }],
+    nextState: 'none',
+    keep: [],
+  }), { controlCount: 1, keys: new Set() })
+  assert.equal(parsed.done.length, 0)
+  assert.deepEqual(parsed.omitted, ['req#1 (answered in place)'])
 })

@@ -2,9 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  capLedger, expandRates, indexText, ledgerSentences, nextText, receiptsText, renderPassage, stateText, valuesText, windowControl,
+  capLedger, expandRates, indexText, ledgerSentences, nextText, previewLongControls, receiptsText,
+  renderPassage, stateText, valuesText, windowControl,
 } from '../lib/passage.js'
-import { historyIndex } from '../lib/evidence-index.js'
+import { hardLimitIndex, historyIndex } from '../lib/evidence-index.js'
 import { CLOSURE_RULE, NUDGE_AFTER, nudgeText } from '../lib/closure-rule.js'
 
 const entry = (kind, text, seq = 1, status = 'active') => ({ id: `t${seq}`, rev: 1, kind, text, seq, status })
@@ -66,6 +67,22 @@ test('passage: index lines carry a seq and disclose sources without a slot', () 
   }]
   assert.equal(indexText(index), 'Evidence index (fetch by key): [E1] edit src/report.js | terms: cents (read_history #7).')
   assert.match(indexText(index, [], 3), / 3 further sources are archived without an index slot\.$/)
+})
+
+test('passage: compact index drops terms and bounds long labels', () => {
+  const index = [{
+    key: 'E1', label: `edit ${'x'.repeat(80)}`, kind: 'edit', terms: ['cents'],
+    text: '', seq: 7, tool: 'read_history',
+  }]
+  const full = indexText(index)
+  const compact = indexText(index, [], 0, { compact: true })
+  assert.ok(compact.length < full.length)
+  assert.doesNotMatch(compact, /terms:/)
+  assert.match(compact, /\[E1\] edit x+… \(read_history #7\)/)
+  const shorter = indexText(index, [], 0, { compact: true, labelChars: 20 })
+  assert.ok(shorter.length < compact.length)
+  assert.match(shorter, /\[E1\] edit x+… \(read_history #7\)/)
+  assert.match(indexText(index, [], 0, { compact: true, compactLabels: true }), /^Evidence index \(by key\):/)
 })
 
 test('index: observations fetch the result seq and calls fetch the call seq', () => {
@@ -169,6 +186,14 @@ test('passage: an oversized earlier request is dropped whole, the newest stays',
   assert.deepEqual(windowed.texts, [texts[0], texts[2]])
   assert.deepEqual(windowed.indices, [0, 2])
   assert.equal(windowed.omitted, 1)
+  // The per-item bound is independent of the total cap: with no total cap the
+  // oversized earlier request is still dropped, while the newest is never cut.
+  const uncapped = windowControl(texts, 0, { itemMaxBytes: 4000 })
+  assert.deepEqual(uncapped.texts, [texts[0], texts[2]])
+  assert.deepEqual(uncapped.indices, [0, 2])
+  assert.equal(uncapped.omitted, 1)
+  const newest = 'x'.repeat(5000)
+  assert.deepEqual(windowControl([newest], 0, { itemMaxBytes: 4000 }).texts, [newest])
   const text = renderPassage({
     control: windowed.texts, controlNumbers: windowed.indices.map((index) => index + 1),
     numbered: true, ledger: [], budget: 4096,
@@ -176,6 +201,34 @@ test('passage: an oversized earlier request is dropped whole, the newest stays',
   assert.match(text, /1\. "a+/)
   assert.match(text, /3\. "c+/)
   assert.doesNotMatch(text, /2\. "b+/)
+})
+
+test('passage: a protected open request is kept by the per-item bound', () => {
+  const texts = ['a'.repeat(100), 'b'.repeat(5000), 'c'.repeat(50)]
+  const kept = windowControl(texts, 0, { itemMaxBytes: 4000, protected: new Set([1]) })
+  assert.deepEqual(kept.texts, texts)
+  assert.equal(kept.omitted, 0)
+})
+
+test('passage: an oversized old request lives as a preview with a read_history pointer', () => {
+  const old = `${'A'.repeat(600)}TAIL`
+  const out = previewLongControls([old, 'newest'], [111, 222], { maxBytes: 200, chars: 120 })
+  assert.ok(out[0].length < old.length)
+  assert.match(out[0], /full text read_history #111/)
+  assert.ok(out[0].startsWith('A'))
+  assert.ok(out[0].endsWith('TAIL'))
+  assert.equal(out[1], 'newest')
+  const protectedOut = previewLongControls([old, 'newest'], [111, 222], {
+    maxBytes: 200, chars: 120, protectedIds: new Set([1]),
+  })
+  assert.equal(protectedOut[0], old)
+})
+
+test('passage: preview use is disclosed beside the requirement list', () => {
+  const text = renderPassage({
+    control: ['preview text'], numbered: true, controlPreviews: 1, budget: 4096,
+  })
+  assert.match(text, /1 oversized older requests are shown as previews with read_history pointers/)
 })
 
 test('passage: old control messages are omitted whole and the cut is disclosed', () => {
@@ -234,6 +287,8 @@ test('evidence index: one slot per kind survives before quotas fill', () => {
   assert.deepEqual(index.map((row) => row.kind).sort(), ['cmd', 'edit', 'note', 'read', 'test'])
   assert.ok(index.every((row) => /^E\d+$/.test(row.key)))
   assert.ok(index.every((row) => Number.isInteger(row.seq)))
+  assert.equal(hardLimitIndex(index, 4).length, 4)
+  assert.equal(hardLimitIndex(index, 0), index)
 })
 
 test('passage: the latest request is restated once when the quote list is long', () => {
@@ -243,6 +298,48 @@ test('passage: the latest request is restated once when the quote list is long',
   assert.equal(text.split('"five"').length - 1, 2)
   const short = renderPassage({ control: ['one'], latestControl: 'one', ledger: [], budget: 4096 })
   assert.ok(!short.includes('Latest request'))
+})
+
+test('passage: compactLabels shortens static labels without changing the body', () => {
+  const text = renderPassage({
+    control: ['one', 'two', 'three', 'four', 'five'],
+    latestControl: 'five',
+    latestNumber: 5,
+    numbered: true,
+    compactLabels: true,
+    ledger: [entry('fact', 'keep this', 1)],
+    index: [{ key: 'E1', label: 'edit src/report.js', kind: 'edit', terms: [], text: '', seq: 2 }],
+    budget: 4096,
+  })
+  assert.match(text, /^Latest \(u5\):/)
+  assert.match(text, /User requirements \(verbatim; session log; authoritative over workspace\):/)
+  assert.match(text, /Current ledger: Context: keep this/)
+  assert.match(text, /Evidence index \(by key\): \[E1\]/)
+})
+
+test('passage: latestDedupe hides a Latest banner only when the text is already quoted', () => {
+  const text = renderPassage({
+    control: ['one', 'two', 'three', 'four', 'five'],
+    latestControl: 'five',
+    latestNumber: 5,
+    latestDedupe: true,
+    numbered: true,
+    budget: 4096,
+  })
+  assert.doesNotMatch(text, /Latest(?: request)? \(u5\):/)
+  assert.match(text, /5\. "five"/)
+})
+
+test('passage: compactNotes shortens archive notes while keeping counts and journal', () => {
+  const text = renderPassage({
+    ledger: [entry('fact', 'keep this', 1)],
+    archived: 84,
+    superseded: 11,
+    compactNotes: true,
+    omittedTopics: false,
+    budget: 4096,
+  })
+  assert.match(text, /84 older ledger entries archived outside current scope; 11 older versions folded; sources in journal\./)
 })
 
 test('passage: recent changes follow the state block and precede checks', () => {

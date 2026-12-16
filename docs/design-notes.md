@@ -24,10 +24,12 @@ Tracked so the remaining WSC semantics are not lost between sessions.
   `facts: [{ text, sources }]`; each fact is kept only when it cites at least
   one kept quote, rendered as `## Recorded judgments` with `[sN]` references.
   No CAS; the next checkpoint supersedes the previous set.
-- Control-cap and selection-budget defects: `controlItemCap` (default 4000,
-  UTF-8 bytes) and `selectionMaxTokens` (default 16384) are configuration, and
-  every compaction row now carries `control` / `selection` telemetry. Verified
-  by offline replay of the recorded B runs; see
+- Control-cap and selection-budget defects: `controlItemCap` (default 800,
+  UTF-8 bytes, built-in checkpoint builders) and `controlItemMaxBytes` (default
+  4000, nosig passage per-request bound; independent of `controlMaxBytes`), plus
+  `selectionMaxTokens` (default 16384), are configuration, and every compaction
+  row now carries `control` / `selection` telemetry. Verified by offline replay
+  of the recorded B runs; see
   `experiments/report/FIX-AB.md`.
 
 ## Understanding layer — durable store
@@ -180,7 +182,9 @@ Measured from the 25-round production runs, not guessed:
    sixth — 41% of the checkpoint, and in a longer session it would crowd out
    the ledger, values and index. Fixed as an option (`controlMaxBytes`): the
    newest quotes stay verbatim, older whole messages are omitted with a
-   disclosure; 0 keeps the reference behaviour.
+   disclosure; 0 disables the total cap. The per-request bound
+   `controlItemMaxBytes` (default 4000) is independent of it and applies even
+   when the total cap is 0.
 3. **The passage dropped file bodies while native keeps code.** In the clean
    25-round A/B the nosig arm made 48 reads and 36 shell calls against native's
    34 and 25. Fixed as an option (`passageWorkingset`): the v2 working set is

@@ -102,25 +102,42 @@ export const Config = z.object({
   dedupeCarriedState: live(z.boolean(), false),
   stateSelectionContext: live(z.boolean(), false),
   pruneBeforeCheckpoint: live(z.boolean(), false),
-  // Byte cap per control item. 0 removes the per-item cap and leaves the
-  // decision to the section budget. The 800 default is the shipped behaviour.
+  // Byte cap per control item in the built-in checkpoint builders
+  // (selection/deterministic). 0 removes that cap and leaves the decision to the
+  // section budget. The nosig passage uses controlItemMaxBytes instead; the two
+  // knobs are independent. The 800 default is the shipped behaviour.
   controlItemCap: live(z.number().step(1).min(0), 800),
-  // Total byte cap on the passage's quoted control list. 0 keeps every request
-  // the way the reference does; a positive value bounds a long verbatim list.
-  // Shipped at 0: user wording is the one block that must survive whole, and
-  // on a 98-turn session every request together is still a few percent of the
-  // prompt the checkpoint replaces.
+  // Total byte cap on the nosig passage's quoted control list. 0 disables the
+  // total cap; the per-request bound (controlItemMaxBytes) still applies. Shipped
+  // at 0: user wording is the one block that must survive whole, and on a
+  // 98-turn session every request together is still a few percent of the prompt
+  // the checkpoint replaces.
   controlMaxBytes: live(z.number().step(1).min(0), 0),
-  // An earlier request larger than this is omitted whole rather than letting
-  // one pasted block crowd out newer requests. The newest request is always
-  // kept verbatim; 0 disables the per-item bound.
+  // Per-request byte bound for the nosig passage's earlier requests: an earlier
+  // request larger than this is omitted whole rather than letting one pasted
+  // block crowd out newer requests. The newest request is always kept verbatim;
+  // 0 disables the per-item bound. This applies even when controlMaxBytes is 0.
   controlItemMaxBytes: live(z.number().step(1).min(0), 4000),
+  // Deterministic preview for earlier requests above this byte size: a short
+  // head/tail excerpt plus a read_history pointer instead of the full text.
+  // 0 disables previews. Newest and open requests are never previewed.
+  controlPreviewMaxBytes: live(z.number().step(1).min(0), 0),
+  controlPreviewChars: live(z.number().step(1).min(80), 300),
   // Retention mode for user requests. Off (shipped): every request is quoted
   // verbatim in the user's own words. On: the newest requests plus every open
   // one stay verbatim, derived intent is rendered above them, and the rest
   // point at an append-only log. The derived intent paraphrased the very
   // wording the checkpoint must preserve, so it is opt-in now.
   passageHead: live(z.boolean(), false),
+  // Shorten static passage labels ("User requirements", "Latest request",
+  // "Evidence index", "Ledger"). Pure formatting; section body is unchanged.
+  passageCompactLabels: live(z.boolean(), false),
+  // Suppress the Latest request banner only when the exact text already appears
+  // in the quoted requirement list. 0/off keeps the current salience banner.
+  passageLatestDedupe: live(z.boolean(), false),
+  // Compress the archived/superseded ledger notes to a shorter sentence while
+  // keeping the counts and the journal pointer.
+  passageCompactNotes: live(z.boolean(), false),
   // How many of the newest requests stay verbatim regardless of state. 3 covers
   // "the instruction, what it corrected, and the one before that".
   headVerbatimRecent: live(z.number().step(1).min(1), 3),
@@ -136,7 +153,8 @@ export const Config = z.object({
   commandSectionBytes: live(z.number().step(1).min(400), 1800),
   commandDoneLines: live(z.number().step(1).min(0).max(24), 3),
   // Mechanical progress board. Reads a PR table from a plan document in the
-  // region; without one it falls back to requirement-level done/open/next.
+  // region; without one it renders nothing (done/open/next already appear in
+  // the state block).
   progressBoard: live(z.boolean(), false),
   // Category prefixes inside the Open/Unknown rows: Acceptance / Blocker / Gap.
   openCategories: live(z.boolean(), false),
@@ -213,6 +231,12 @@ export const Config = z.object({
   payloadWorkingsetItemCap: live(z.number().step(1).min(200), 700),
   payloadWorkingsetVersion: live(z.number().step(1).min(1).max(2), 2),
   payloadWorkingsetSectionCap: live(z.number().step(1).min(400), 2500),
+  // 'all' (shipped) keeps bodies for every selected file. 'edited' keeps bodies
+  // only for files written/edited in the region; read-only snapshots keep their
+  // path/read address without a truncated body. 'current' is stricter: a file
+  // whose read snapshot is followed by an edit keeps only the edit delta until
+  // it is written or re-read; a current snapshot keeps its body.
+  payloadWorkingsetBodies: live(z.string(), 'all'),
   // Legacy alias of `payloadWorkingset`; either flag turns the working set on.
   passageWorkingset: live(z.boolean(), false),
   // Model-written state narrative: replaces the file-body working set with a
@@ -231,6 +255,18 @@ export const Config = z.object({
   // How many discovery rows to publish. Zero lets the ledger and quotes own
   // the checkpoint; the fetch tools stay registered either way.
   evidenceIndexRows: live(z.number().step(1).min(0).max(20), 20),
+  // Optional absolute row cap applied after historyIndex's one-per-kind floor.
+  // 0 keeps the existing behaviour; values below the number of present kinds
+  // drop kinds entirely.
+  evidenceIndexHardRows: live(z.number().step(1).min(0).max(20), 0),
+  // Compact index rendering: drop the terms field and shorten labels. This is
+  // a formatting rule; row selection stays the same mechanical cap.
+  evidenceIndexCompact: live(z.boolean(), false),
+  evidenceIndexLabelChars: live(z.number().step(1).min(16).max(200), 48),
+  // When true, a failure with neither a workspace file:line nor a recorded
+  // command is not pinned as an unresolved error. This is a structural filter:
+  // it never judges whether an addressed error is important.
+  errorPinActionable: live(z.boolean(), false),
   // Extraction returns only relations the current ledger does not already
   // hold; unchanged restatements are the largest measured output waste.
   extractDelta: live(z.boolean(), false),
@@ -369,7 +405,18 @@ export default class WscConfigService extends Service {
         Number.isInteger(options.controlItemMaxBytes) && options.controlItemMaxBytes >= 0
           ? options.controlItemMaxBytes
           : 4000,
+      controlPreviewMaxBytes:
+        Number.isInteger(options.controlPreviewMaxBytes) && options.controlPreviewMaxBytes >= 0
+          ? options.controlPreviewMaxBytes
+          : 0,
+      controlPreviewChars:
+        Number.isInteger(options.controlPreviewChars) && options.controlPreviewChars >= 80
+          ? options.controlPreviewChars
+          : 300,
       passageHead: options.passageHead === true,
+      passageCompactLabels: options.passageCompactLabels === true,
+      passageLatestDedupe: options.passageLatestDedupe === true,
+      passageCompactNotes: options.passageCompactNotes === true,
       headVerbatimRecent:
         Number.isInteger(options.headVerbatimRecent) && options.headVerbatimRecent >= 1
           ? options.headVerbatimRecent
@@ -423,6 +470,9 @@ export default class WscConfigService extends Service {
               sectionCap: Number.isInteger(options.payloadWorkingsetSectionCap)
                 ? Math.max(400, options.payloadWorkingsetSectionCap)
                 : 1500,
+              bodies: options.payloadWorkingsetBodies === 'edited'
+                || options.payloadWorkingsetBodies === 'current'
+                ? options.payloadWorkingsetBodies : 'all',
             }
           : undefined,
       state:
@@ -449,6 +499,14 @@ export default class WscConfigService extends Service {
       evidenceIndexRows:
         Number.isInteger(options.evidenceIndexRows) && options.evidenceIndexRows >= 0
           ? Math.min(20, options.evidenceIndexRows) : 20,
+      evidenceIndexHardRows:
+        Number.isInteger(options.evidenceIndexHardRows) && options.evidenceIndexHardRows >= 0
+          ? Math.min(20, options.evidenceIndexHardRows) : 0,
+      evidenceIndexCompact: options.evidenceIndexCompact === true,
+      evidenceIndexLabelChars:
+        Number.isInteger(options.evidenceIndexLabelChars) && options.evidenceIndexLabelChars >= 16
+          ? Math.min(200, options.evidenceIndexLabelChars) : 48,
+      errorPinActionable: options.errorPinActionable === true,
       extractDelta: options.extractDelta === true,
       receiptSeq: options.receiptSeq !== false,
       // The board compares a request's seq with an edit's seq; without durable
@@ -487,4 +545,3 @@ export default class WscConfigService extends Service {
     })
   }
 }
-

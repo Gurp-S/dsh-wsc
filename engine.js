@@ -41,11 +41,11 @@ import { applyModelNext } from './lib/next-model.js'
 import { buildReduceInput, parseReduce, REDUCE_PROMPT } from './lib/reduce.js'
 import { cleanEntryText, denoiseLedger } from './lib/ledger-denoise.js'
 import {
-  asCheckpointState, engineState, goalObjective, receiptsFromRows, recentChanges, recentReceipts,
-  significantTerms,
+  asCheckpointState, engineState, goalObjective, notTrackedRows, receiptsFromRows, recentChanges,
+  recentReceipts, significantTerms,
 } from './lib/state.js'
-import { historyIndex, indexSourceCount } from './lib/evidence-index.js'
-import { renderPassage, windowControl, omittedTopicCounts } from './lib/passage.js'
+import { hardLimitIndex, historyIndex, indexSourceCount } from './lib/evidence-index.js'
+import { renderPassage, windowControl, omittedTopicCounts, previewLongControls } from './lib/passage.js'
 import { scopeLedger } from './lib/ledger-scope.js'
 import { capacityWindow } from './lib/window.js'
 import { requirementBoard, requirementBoardText } from './lib/requirement-board.js'
@@ -1504,9 +1504,11 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // byte cap is what lets unique facts keep their slot.
     const denoise = settings.ledgerDenoise === true ? denoiseLedger(journal.entries()) : null
     const values = denoise === null ? journal.values : dedupeValues(journal.values, denoise.entries)
-    const index = settings.evidenceIndexRows === 0
+    let index = settings.evidenceIndexRows === 0
       ? []
-      : historyIndex(rows, { limit: settings.evidenceIndexRows ?? 20 }).filter((row) => row.kind !== 'value')
+      : historyIndex(rows, { limit: settings.evidenceIndexRows ?? 20 })
+        .filter((row) => row.kind !== 'value')
+    index = hardLimitIndex(index, settings.evidenceIndexHardRows ?? 0)
     const allControls = controlEntriesNow.map((entry) => entry.text)
     const ledgerEntries = denoise === null
       ? journal.entries()
@@ -1563,15 +1565,15 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // the whole region, while the projection only sees the receipts. Requests it
     // gave no state are named, so a silent gap is distinguishable from a
     // considered omission.
-    const omittedRow = (reduceResult?.omitted ?? []).length > 0
-      ? `Not tracked: ${reduceResult.omitted.join('; ')}`
-      : ''
     const workState = reduceResult === null
       ? projectedState
       : {
           done: reduceResult.done, open: reduceResult.open,
           next: reduceResult.next,
-          unknown: [omittedRow, ...reduceResult.unknown].filter((row) => row !== ''),
+          unknown: [
+            ...notTrackedRows(reduceResult.omitted, settings.stateRows),
+            ...reduceResult.unknown,
+          ],
         }
     const commandBlock = commandMode
       ? renderCommandState(classifyCommands(controlEntriesNow, projected, {
@@ -1623,9 +1625,20 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       : ((settings.controlMaxBytes ?? 0) > 0
           ? Math.max(1, Math.min(settings.controlMaxBytes, budget - stateReserve - ledgerReserve))
           : 0)
-    const windowed = windowControl(allControls, controlBudget, {
+    const openIds = openRequestIds({ open: storedState.open, unknown: [] })
+    const displayedControls = commandMode || headMode
+      ? allControls
+      : previewLongControls(allControls, controlEntriesNow.map((entry) => entry.seq), {
+        maxBytes: settings.controlPreviewMaxBytes ?? 0,
+        chars: settings.controlPreviewChars ?? 300,
+        protectedIds: openIds,
+      })
+    const windowed = windowControl(displayedControls, controlBudget, {
       itemMaxBytes: settings.controlItemMaxBytes ?? 0,
+      protected: new Set([...openIds].map((id) => id - 1)),
     })
+    const previewedControls = windowed.indices
+      .reduce((count, index) => count + (displayedControls[index] === allControls[index] ? 0 : 1), 0)
     const control = windowed.texts
     const head = headMode
       ? buildHead({
@@ -1692,6 +1705,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // Keep requirement numbers stable when quotes are cut, so a state line
       // like "req#30" still names the same request on display.
       controlNumbers: commandMode ? [] : windowed.indices.map((index) => index + 1),
+      controlPreviews: previewedControls,
       latestControl: latestControlText,
       // Ranking signal for the budget: rows that share a term with the newest
       // request fill first, rows about unrelated files fall behind. Mechanical
@@ -1708,14 +1722,20 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       progress: progressBlock,
       workingSet: workingSetBlock,
       numbered: denoise !== null,
+      compactLabels: settings.passageCompactLabels === true,
+      latestDedupe: settings.passageLatestDedupe === true,
+      compactNotes: settings.passageCompactNotes === true,
       bullets: denoise !== null,
       superseded: denoise?.superseded ?? 0,
-      errorPin: denoise === null ? '' : errorPinOf(rows),
+      errorPin: denoise === null ? ''
+        : errorPinOf(rows, { requireActionable: settings.errorPinActionable === true }),
       omittedTopics: settings.omittedTopics === true,
       checkSummary: settings.checkSummary === true,
       recent: settings.passageRecent === false ? '' : recentChanges(mechanical),
       receipts,
       index,
+      indexCompact: settings.evidenceIndexCompact === true,
+      indexLabelChars: settings.evidenceIndexLabelChars ?? 48,
       // The value pool rendered as `[V351] read_evidence #2378` — an address with
       // no value, 15 rows of it. It answered nothing the index does not already
       // name, so the section is empty and its bytes go to the ledger.
@@ -2426,12 +2446,3 @@ function routedTarget(session) {
   if (config === undefined || config.provider.length === 0 || config.model.length === 0) return undefined
   return { provider: config.provider, model: config.model }
 }
-
-
-
-
-
-
-
-
-

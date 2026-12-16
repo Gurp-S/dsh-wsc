@@ -49,7 +49,7 @@ test('progress: a PR plan maps acceptance units to files and evidence', () => {
   assert.match(pr3.acceptance, /A9 not passed/)
 })
 
-test('progress: no plan falls back to requirement-level rows', () => {
+test('progress: no PR plan renders no board', () => {
   const progress = progressRows({
     planTexts: [],
     receipts: [],
@@ -60,8 +60,8 @@ test('progress: no plan falls back to requirement-level rows', () => {
       unknown: [],
     },
   })
-  assert.equal(progress.title, '## Progress (requirement-level)')
-  assert.deepEqual(progress.rows.map((row) => row.status), ['done', 'open', 'next'])
+  assert.equal(progress, null)
+  assert.equal(renderProgress(progress), '')
 })
 
 test('progress: rendered table keeps cells single-line and bounded', () => {
@@ -100,11 +100,9 @@ test('planTextsOf: a read result carries the plan inside nested content', () => 
   assert.match(texts[0], /\| PR-1 \| A1 心跳/)
 })
 
-test('progress: a requirement row names its request, not its status', () => {
-  const { rows } = progressRows({
+test('progress: state rows are not repeated as a requirement-level table', () => {
+  const progress = progressRows({
     state: { done: [], open: ['req#3; no edit recorded'], next: ['req#4; complete the request'] },
   })
-  assert.equal(rows[0].id, 'req#3')
-  assert.equal(rows[0].status, 'open')
-  assert.equal(rows[1].id, 'req#4')
+  assert.equal(progress, null)
 })
