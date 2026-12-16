@@ -229,18 +229,35 @@ const controlEntries = (rows, continuity, journal) => {
   // journal keeps them; the continuity block is a second recovery path when a
   // journal is unavailable. The seq lets a deterministic command status compare
   // a request with the edits that came after it.
+  //
+  // Identity: a region message owns its `seq`, so two requests that happen to
+  // read the same are still two requests and each keeps its own ordinal. Only
+  // historical/continuity controls (no seq) dedupe by text, so a request an
+  // earlier compaction already accumulated is not renumbered.
   const entries = []
   const byText = new Map()
+  const bySeq = new Map()
   const push = (text, seq) => {
     const value = String(text ?? '').trim()
     if (value === '') return
     const address = Number.isInteger(seq) ? seq : null
-    if (byText.has(value)) {
-      const entry = byText.get(value)
-      if (entry.seq === null && address !== null) entry.seq = address
+    if (address !== null) {
+      if (bySeq.has(address)) return
+      const historical = byText.get(value)
+      if (historical !== undefined && historical.seq === null) {
+        // Same wording the journal already carries, now with an address: give
+        // the historical entry its seq instead of numbering it twice.
+        historical.seq = address
+        bySeq.set(address, historical)
+        return
+      }
+      const entry = { text: value, seq: address }
+      bySeq.set(address, entry)
+      entries.push(entry)
       return
     }
-    const entry = { text: value, seq: address }
+    if (byText.has(value)) return
+    const entry = { text: value, seq: null }
     byText.set(value, entry)
     entries.push(entry)
   }
@@ -1154,20 +1171,16 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // checkpoints and injected runtime context, so the labels ran to 37 while
     // the state had 17 controls and no declaration could ever match.
     const controlEntriesNow = controlEntries(rows, continuity, journal)
-    const controlIndexOf = new Map(controlEntriesNow.map((entry, index) => [entry.text, index + 1]))
-    const userNumbers = new Map()
-    let latestControlNo = 0
-    for (const message of messages) {
-      if (message.role !== 'user' || message.source?.kind === 'goal') continue
-      if (toolResultOf(message) !== undefined) continue
-      const label = projectMessageText(message).trim()
-      const number = controlIndexOf.get(label)
-      // An injected user-role message is not a request; leaving it unlabelled
-      // keeps the ordinals dense and aligned with the control list.
-      if (number === undefined) continue
-      userNumbers.set(message, number)
-      latestControlNo = number
-    }
+    // Two indices: by text (historical entries have no seq) and by seq (region
+    // requests carry their own address). The seq index is authoritative — two
+    // requests that read the same must map to two ordinals, which a text-only
+    // map cannot express.
+    const controlIndexByText = new Map()
+    const controlIndexBySeq = new Map()
+    controlEntriesNow.forEach((entry, index) => {
+      if (!controlIndexByText.has(entry.text)) controlIndexByText.set(entry.text, index + 1)
+      if (Number.isInteger(entry.seq)) controlIndexBySeq.set(entry.seq, index + 1)
+    })
     // Address the shadowed bytes a relation was read from, so the checkpoint
     // can say "read_evidence #2378" instead of "anchor missing". Rows come from
     // the event store; when the payload is the same sequence, position is the
@@ -1186,7 +1199,22 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     }
     const seqOf = (message) =>
       seqByMessage.get(message) ?? seqByText.get(projectMessageText(message).trim())
-
+    const userNumbers = new Map()
+    let latestControlNo = 0
+    for (const message of messages) {
+      if (message.role !== 'user' || message.source?.kind === 'goal') continue
+      if (toolResultOf(message) !== undefined) continue
+      const seq = seqOf(message)
+      const label = projectMessageText(message).trim()
+      const number = Number.isInteger(seq) && controlIndexBySeq.has(seq)
+        ? controlIndexBySeq.get(seq)
+        : controlIndexByText.get(label)
+      // An injected user-role message is not a request; leaving it unlabelled
+      // keeps the ordinals dense and aligned with the control list.
+      if (number === undefined) continue
+      userNumbers.set(message, number)
+      latestControlNo = Math.max(latestControlNo, number)
+    }
     // Mechanical receipts are read by the reduce stage and again by the
     // passage assembly; compute the region scan once.
     let mechanicalReceipts = null

@@ -270,6 +270,19 @@ test('passage: control quotes are deduplicated and always first', () => {
     + '\n\nLedger (current): (none extracted in this region).')
 })
 
+test('passage: numbered controls keep one entry per seq even when wording repeats', () => {
+  const text = renderPassage({
+    control: ['run npm test', 'run npm test', 'run npm test'],
+    controlNumbers: [9, 14, 15],
+    numbered: true,
+    ledger: [],
+    budget: 4096,
+  })
+  assert.match(text, /9\. "run npm test"/)
+  assert.match(text, /14\. "run npm test"/)
+  assert.match(text, /15\. "run npm test"/)
+})
+
 test('evidence index: one slot per kind survives before quotas fill', () => {
   const row = (position, blocks) => ({ seq: position, message: { role: 'assistant', content: blocks } })
   const rows = [
