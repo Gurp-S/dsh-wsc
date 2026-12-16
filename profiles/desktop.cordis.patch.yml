@@ -96,7 +96,6 @@
     selectionMaxTokens: 16384
     payloadWorkingset: true
     payloadWorkingsetVersion: 2
-    payloadWorkingsetFiles: 6
     payloadWorkingsetItemCap: 700
     payloadWorkingsetSectionCap: 2500
     denoise: true
