@@ -32,10 +32,9 @@ import { UnderstandingStore } from './lib/understanding.js'
 import { currentEntries } from './lib/state-view.js'
 import { stateDelta } from './lib/state-delta.js'
 import { prepareContinuity } from './lib/continuity.js'
-import { CLOSURE_RULE, NUDGE_AFTER, nudgeText } from './lib/closure-rule.js'
+import { NUDGE_AFTER, nudgeText } from './lib/closure-rule.js'
 import { regionRows, regionValueRows, setWorkspaceRoot, termsOf } from './lib/values.js'
 import { errorContextOf, errorPinOf } from './lib/error-pin.js'
-import { categorizeState } from './lib/state-categories.js'
 import { planTextsOf, progressRows, renderProgress } from './lib/progress.js'
 import { applyModelNext } from './lib/next-model.js'
 import { buildReduceInput, parseReduce, REDUCE_PROMPT } from './lib/reduce.js'
@@ -45,7 +44,7 @@ import {
   recentReceipts, significantTerms,
 } from './lib/state.js'
 import { hardLimitIndex, historyIndex, indexSourceCount } from './lib/evidence-index.js'
-import { renderPassage, windowControl, omittedTopicCounts, previewLongControls } from './lib/passage.js'
+import { renderPassage, windowControl, previewLongControls } from './lib/passage.js'
 import { scopeLedger } from './lib/ledger-scope.js'
 import { capacityWindow } from './lib/window.js'
 import { requirementBoard, requirementBoardText } from './lib/requirement-board.js'
@@ -1536,7 +1535,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       ? []
       : historyIndex(rows, { limit: settings.evidenceIndexRows ?? 20 })
         .filter((row) => row.kind !== 'value')
-    index = hardLimitIndex(index, settings.evidenceIndexHardRows ?? 0)
+    index = hardLimitIndex(index, 2)
     const allControls = controlEntriesNow.map((entry) => entry.text)
     const ledgerEntries = denoise === null
       ? journal.entries()
@@ -1546,7 +1545,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // windowed. Otherwise the control cap would silently erase older
     // requirements from the work state too.
     const stateControls = allControls
-    const scoped = settings.ledgerScope === true
+    const scoped = true
       ? scopeLedger(ledgerEntries, {
         controls: allControls,
         scopeSeq: controlEntriesNow.at(-1)?.seq ?? 0,
@@ -1622,13 +1621,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const nextState = reduceResult !== null
       ? workState
       : applyModelNext(workState, extraction?.next, latestControlNo, settings.modelNext)
-    const storedState = asCheckpointState(settings.openCategories === true
-      ? categorizeState(nextState, {
-        receipts: mechanical,
-        gaps,
-        error: errorContextOf(rows),
-      })
-      : nextState, { stateRows: settings.stateRows })
+    const storedState = asCheckpointState(nextState, { stateRows: settings.stateRows })
     // Three states, not two: a recorded action, an explicit "the newest request
     // asks for nothing", and "nothing attributable". Only the middle one is a
     // decision the model can make; the last one is the honest gap.
@@ -1695,7 +1688,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         .filter((text) => text !== '')
         .join('\n\n')
       const build = (configured.version ?? 1) >= 2 ? buildWorkingSetV2 : buildWorkingSet
-      const options = { ...configured, docStructure: settings.docStructure === true }
+      const options = { ...configured }
       const items = build(messages, seed === '' ? options : { ...options, seed })
       if (items.length > 0) workingSetBlock = `## Working set\n${items.join('\n')}`
     }
@@ -1718,9 +1711,6 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       ? ''
       : ((commandMode || headMode ? allControls.at(-1) : control.at(-1)) ?? '')
     const passage = renderPassage({
-      // The discipline is behavioural, not evidence: it is priced with the
-      // checkpoint (it costs bytes) but never ranked, quoted or indexed.
-      rules: settings.closureRule === true ? CLOSURE_RULE : '',
       control: commandMode || headMode ? [] : control,
       commandState: commandBlock,
       board: commandMode ? '' : board,
@@ -1743,26 +1733,23 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       ledgerMaxBytes: commandMode ? settings.nosigLedgerBytes : (settings.ledgerCapBytes ?? 0),
       ledgerFloor: settings.ledgerFloor !== false,
       archived: scoped.archived.length,
-      archivedTopics: settings.omittedTopics === true
-        ? omittedTopicCounts(ledgerEntries, scoped.active)
-        : null,
       stateBlock,
       progress: progressBlock,
       workingSet: workingSetBlock,
       numbered: denoise !== null,
-      compactLabels: settings.passageCompactLabels === true,
-      latestDedupe: settings.passageLatestDedupe === true,
-      compactNotes: settings.passageCompactNotes === true,
+      compactLabels: true,
+      latestDedupe: true,
+      compactNotes: true,
       bullets: denoise !== null,
       superseded: denoise?.superseded ?? 0,
       errorPin: denoise === null ? ''
-        : errorPinOf(rows, { requireActionable: settings.errorPinActionable === true }),
-      omittedTopics: settings.omittedTopics === true,
-      checkSummary: settings.checkSummary === true,
+        : errorPinOf(rows, { requireActionable: true }),
+      omittedTopics: false,
+      checkSummary: true,
       recent: settings.passageRecent === false ? '' : recentChanges(mechanical),
       receipts,
       index,
-      indexCompact: settings.evidenceIndexCompact === true,
+      indexCompact: true,
       indexLabelChars: settings.evidenceIndexLabelChars ?? 48,
       // The value pool rendered as `[V351] read_evidence #2378` — an address with
       // no value, 15 rows of it. It answered nothing the index does not already

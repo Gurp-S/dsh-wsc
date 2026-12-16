@@ -129,15 +129,6 @@ export const Config = z.object({
   // point at an append-only log. The derived intent paraphrased the very
   // wording the checkpoint must preserve, so it is opt-in now.
   passageHead: live(z.boolean(), false),
-  // Shorten static passage labels ("User requirements", "Latest request",
-  // "Evidence index", "Ledger"). Pure formatting; section body is unchanged.
-  passageCompactLabels: live(z.boolean(), false),
-  // Suppress the Latest request banner only when the exact text already appears
-  // in the quoted requirement list. 0/off keeps the current salience banner.
-  passageLatestDedupe: live(z.boolean(), false),
-  // Compress the archived/superseded ledger notes to a shorter sentence while
-  // keeping the counts and the journal pointer.
-  passageCompactNotes: live(z.boolean(), false),
   // How many of the newest requests stay verbatim regardless of state. 3 covers
   // "the instruction, what it corrected, and the one before that".
   headVerbatimRecent: live(z.number().step(1).min(1), 3),
@@ -156,21 +147,9 @@ export const Config = z.object({
   // region; without one it renders nothing (done/open/next already appear in
   // the state block).
   progressBoard: live(z.boolean(), false),
-  // Category prefixes inside the Open/Unknown rows: Acceptance / Blocker / Gap.
-  openCategories: live(z.boolean(), false),
-  // Approximate topic counts for entries dropped by the ledger byte cap.
-  omittedTopics: live(z.boolean(), false),
-  // Render suite pass/fail counts instead of the first output line.
-  checkSummary: live(z.boolean(), false),
-  // Markdown bodies keep an outline, tables and the last section instead of a
-  // raw head/tail slice.
-  docStructure: live(z.boolean(), false),
   // Treat pathless controls as requirements and bind them to the latest edit;
   // without it only path-bearing requests enter the work state.
   requirementTargets: live(z.boolean(), false),
-  // Archive ledger facts/decisions outside the current request's scope instead
-  // of spending checkpoint bytes on an earlier task.
-  ledgerScope: live(z.boolean(), false),
   // Let the extraction call write up to three next actions, each attributed to
   // a user message; the deterministic promotion stands when the gate fails.
   modelNext: live(z.boolean(), false),
@@ -185,10 +164,6 @@ export const Config = z.object({
   // off reproduces the ranked-ledger-only checkpoint.
   passageRecent: live(z.boolean(), true),
   passageLatest: live(z.boolean(), true),
-  // A one-sentence write-then-verify discipline at the end of every checkpoint
-  // (lib/closure-rule.js). The tail placement measured no effect on E4 T3
-  // (3/6 vs 3/6); it stays for the unmeasured mid-turn compaction path, off.
-  closureRule: live(z.boolean(), false),
   // The measured form of the same discipline: after four retrievals in the
   // same epoch, every retrieval return ends with a conditional reminder to
   // write and verify instead of searching again. E4 T3: 6/6 vs 3/6 baseline,
@@ -227,7 +202,6 @@ export const Config = z.object({
   // Off keeps the shipped behaviour: the checkpoint names files but not their
   // contents, so the model re-reads them after every compaction.
   payloadWorkingset: live(z.boolean(), false),
-  payloadWorkingsetFiles: live(z.number().step(1).min(0).max(24), 6),
   payloadWorkingsetItemCap: live(z.number().step(1).min(200), 700),
   payloadWorkingsetVersion: live(z.number().step(1).min(1).max(2), 2),
   payloadWorkingsetSectionCap: live(z.number().step(1).min(400), 2500),
@@ -258,15 +232,10 @@ export const Config = z.object({
   // Optional absolute row cap applied after historyIndex's one-per-kind floor.
   // 0 keeps the existing behaviour; values below the number of present kinds
   // drop kinds entirely.
-  evidenceIndexHardRows: live(z.number().step(1).min(0).max(20), 0),
-  // Compact index rendering: drop the terms field and shorten labels. This is
-  // a formatting rule; row selection stays the same mechanical cap.
-  evidenceIndexCompact: live(z.boolean(), false),
   evidenceIndexLabelChars: live(z.number().step(1).min(16).max(200), 48),
   // When true, a failure with neither a workspace file:line nor a recorded
   // command is not pinned as an unresolved error. This is a structural filter:
   // it never judges whether an addressed error is important.
-  errorPinActionable: live(z.boolean(), false),
   // Extraction returns only relations the current ledger does not already
   // hold; unchanged restatements are the largest measured output waste.
   extractDelta: live(z.boolean(), false),
@@ -414,9 +383,6 @@ export default class WscConfigService extends Service {
           ? options.controlPreviewChars
           : 300,
       passageHead: options.passageHead === true,
-      passageCompactLabels: options.passageCompactLabels === true,
-      passageLatestDedupe: options.passageLatestDedupe === true,
-      passageCompactNotes: options.passageCompactNotes === true,
       headVerbatimRecent:
         Number.isInteger(options.headVerbatimRecent) && options.headVerbatimRecent >= 1
           ? options.headVerbatimRecent
@@ -445,7 +411,6 @@ export default class WscConfigService extends Service {
           ? Math.min(24, options.stateRows) : 6,
       passageRecent: options.passageRecent !== false,
       passageLatest: options.passageLatest !== false,
-      closureRule: options.closureRule === true,
       closureNudge: options.closureNudge !== false,
       nosigReasoningEffort: typeof options.nosigReasoningEffort === 'string'
         ? options.nosigReasoningEffort.trim()
@@ -458,9 +423,7 @@ export default class WscConfigService extends Service {
       workingset:
         options.payloadWorkingset === true || options.passageWorkingset === true
           ? {
-              maxFiles: Number.isInteger(options.payloadWorkingsetFiles)
-                ? Math.max(0, options.payloadWorkingsetFiles)
-                : 8,
+              maxFiles: 3,
               capChars: Number.isInteger(options.payloadWorkingsetItemCap)
                 ? Math.max(200, options.payloadWorkingsetItemCap)
                 : 1200,
@@ -499,26 +462,16 @@ export default class WscConfigService extends Service {
       evidenceIndexRows:
         Number.isInteger(options.evidenceIndexRows) && options.evidenceIndexRows >= 0
           ? Math.min(20, options.evidenceIndexRows) : 20,
-      evidenceIndexHardRows:
-        Number.isInteger(options.evidenceIndexHardRows) && options.evidenceIndexHardRows >= 0
-          ? Math.min(20, options.evidenceIndexHardRows) : 0,
-      evidenceIndexCompact: options.evidenceIndexCompact === true,
       evidenceIndexLabelChars:
         Number.isInteger(options.evidenceIndexLabelChars) && options.evidenceIndexLabelChars >= 16
           ? Math.min(200, options.evidenceIndexLabelChars) : 48,
-      errorPinActionable: options.errorPinActionable === true,
       extractDelta: options.extractDelta === true,
       receiptSeq: options.receiptSeq !== false,
       // The board compares a request's seq with an edit's seq; without durable
       // seqs the comparison would mix positions with session numbers.
       requirementBoard: options.requirementBoard === true && options.receiptSeq !== false,
       progressBoard: options.progressBoard === true,
-      openCategories: options.openCategories === true,
-      omittedTopics: options.omittedTopics === true,
-      checkSummary: options.checkSummary === true,
-      docStructure: options.docStructure === true,
       requirementTargets: options.requirementTargets === true,
-      ledgerScope: options.ledgerScope === true,
       modelNext: options.modelNext === true,
     })
 

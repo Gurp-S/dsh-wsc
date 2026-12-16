@@ -1,6 +1,6 @@
 # ADR：是否把 A 系列 opt-in 规则推进默认值
 
-- 状态：提议（未实施）
+- 状态：**已被 1.2.3 取代（2026-12-16 晚）**——见文末「1.2.3 的修订」
 - 日期：2026-12-16
 - 证据：`docs/verification-2026-12-16.md` 的 7 样本同上下文对照
 
@@ -40,3 +40,15 @@ A1–A5 引入的降噪规则全部以 opt-in 实现，默认值保持旧行为�
 
 - 全部推进默认：否决。收益命中率低（1/7、0/7），且两条触及硬边界（salience / 回查指针）。
 - 只推进 `errorPinActionable`：否决。样本里没有它生效的实例，无法证明收益，且有误删风险。
+
+
+## 1.2.3 的修订（2026-12-16 晚）
+
+本 ADR 的“不推进默认”结论被后续决策取代。1.2.3 把开关整合为固定行为：
+
+- 有收益 → 默认开并删开关：`passageCompactLabels`、`passageCompactNotes`、`evidenceIndexCompact`、`passageLatestDedupe`、`checkSummary`、`ledgerScope`、`errorPinActionable`、`evidenceIndexHardRows`(=2)、`payloadWorkingsetFiles`(=3)。
+- 无收益（开更费字符）→ 删功能代码：`openCategories`、`docStructure`、`omittedTopics`。
+- 纯增开销 → 删代码：`closureRule`（`CLOSURE_RULE`）。
+- 提取提示词新增禁令：不记录工具/插件已注册与运行模式（`mode=active`）。
+
+依据：`experiments/verification-2026-12-16/ac-bd-ab-results.md` 与 `abc-d-results.md`。

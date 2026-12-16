@@ -6,7 +6,7 @@ import {
   renderPassage, stateText, valuesText, windowControl,
 } from '../lib/passage.js'
 import { hardLimitIndex, historyIndex } from '../lib/evidence-index.js'
-import { CLOSURE_RULE, NUDGE_AFTER, nudgeText } from '../lib/closure-rule.js'
+import { NUDGE_AFTER, nudgeText } from '../lib/closure-rule.js'
 
 const entry = (kind, text, seq = 1, status = 'active') => ({ id: `t${seq}`, rev: 1, kind, text, seq, status })
 const call = (id, name, args) => ({
@@ -133,16 +133,6 @@ test('passage: the ledger keeps one entry even when the cap admits none', () => 
   assert.equal(floored.omitted, 1)
   const unfloored = capLedger(ledger, 10, { valueFirst: true, floor: false })
   assert.equal(unfloored.entries.length, 0)
-})
-
-test('passage: runtime rules render last and are never treated as evidence', () => {
-  const ledger = [entry('constraint', 'keep this.', 1)]
-  const text = renderPassage({ control: ['do it'], ledger, budget: 4096, rules: CLOSURE_RULE })
-  assert.ok(text.endsWith(CLOSURE_RULE), 'the discipline is the last thing read before the request')
-  assert.ok(text.indexOf('Ledger (current)') < text.indexOf(CLOSURE_RULE))
-  const plain = renderPassage({ control: ['do it'], ledger, budget: 4096 })
-  assert.ok(!plain.includes(CLOSURE_RULE), 'off by default: no rule without the option')
-  assert.ok(!CLOSURE_RULE.includes('\n'), 'one paragraph, so it cannot be mistaken for a section')
 })
 
 test('closure nudge: fires after four retrievals and stays one conditional line', () => {
@@ -349,10 +339,9 @@ test('passage: compactNotes shortens archive notes while keeping counts and jour
     archived: 84,
     superseded: 11,
     compactNotes: true,
-    omittedTopics: false,
     budget: 4096,
   })
-  assert.match(text, /84 older ledger entries archived outside current scope; 11 older versions folded; sources in journal\./)
+  assert.match(text, /84 older ledger entries archived outside current scope; older versions folded; sources in journal\./)
 })
 
 test('passage: recent changes follow the state block and precede checks', () => {
@@ -370,7 +359,7 @@ test('passage: recent changes follow the state block and precede checks', () => 
   assert.ok(text.indexOf('## Recent changes') < text.indexOf('Checks:'))
 })
 
-test('passage: omitted ledger topics give a direction, not a second total', () => {
+test('passage: omitted ledger entries keep a count, not a second total', () => {
   const ledger = [
     entry('constraint', 'keep this.', 1),
     entry('fact', 'config.json: timeoutMs = 180000', 2),
@@ -378,12 +367,11 @@ test('passage: omitted ledger topics give a direction, not a second total', () =
     entry('fact', 'src/report.js was edited at #12', 4),
     entry('fact', 'a plain observation', 5),
   ]
-  const text = renderPassage({ ledger, ledgerMaxBytes: 1, omittedTopics: true, budget: 4096 })
+  const text = renderPassage({ ledger, ledgerMaxBytes: 1, budget: 4096 })
   assert.match(text, /4 lower-priority ledger entries omitted by the byte cap/)
-  assert.match(text, /approx 1 config\/default, 1 test\/verification, 1 historical path, 1 other/)
-  const plain = renderPassage({ ledger, ledgerMaxBytes: 1, budget: 4096 })
-  assert.doesNotMatch(plain, /approx/)
+  assert.doesNotMatch(text, /approx/)
 })
+
 
 test('checks: files sharing one check are grouped into one sentence', () => {
   const text = receiptsText([
