@@ -205,12 +205,12 @@ export const Config = z.object({
   payloadWorkingsetItemCap: live(z.number().step(1).min(200), 700),
   payloadWorkingsetVersion: live(z.number().step(1).min(1).max(2), 2),
   payloadWorkingsetSectionCap: live(z.number().step(1).min(400), 2500),
-  // 'all' (shipped) keeps bodies for every selected file. 'edited' keeps bodies
-  // only for files written/edited in the region; read-only snapshots keep their
-  // path/read address without a truncated body. 'current' is stricter: a file
-  // whose read snapshot is followed by an edit keeps only the edit delta until
-  // it is written or re-read; a current snapshot keeps its body.
-  payloadWorkingsetBodies: live(z.string(), 'all'),
+  // 'current' (shipped) keeps a body only for a file whose snapshot is still
+  // current — a read-only snapshot keeps its path and read address, no body.
+  // A read body is recoverable from the file itself; carrying it in the
+  // checkpoint only adds bytes the reader can re-read. 'all' keeps every
+  // body; 'edited' keeps bodies for files written/edited in the region.
+  payloadWorkingsetBodies: live(z.string(), 'current'),
   // Legacy alias of `payloadWorkingset`; either flag turns the working set on.
   passageWorkingset: live(z.boolean(), false),
   // Model-written state narrative: replaces the file-body working set with a
@@ -433,9 +433,9 @@ export default class WscConfigService extends Service {
               sectionCap: Number.isInteger(options.payloadWorkingsetSectionCap)
                 ? Math.max(400, options.payloadWorkingsetSectionCap)
                 : 1500,
-              bodies: options.payloadWorkingsetBodies === 'edited'
-                || options.payloadWorkingsetBodies === 'current'
-                ? options.payloadWorkingsetBodies : 'all',
+              bodies: options.payloadWorkingsetBodies === 'all'
+                || options.payloadWorkingsetBodies === 'edited'
+                ? options.payloadWorkingsetBodies : 'current',
             }
           : undefined,
       state:

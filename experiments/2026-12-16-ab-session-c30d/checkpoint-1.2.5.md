@@ -69,61 +69,9 @@ User requirements (verbatim; session log; authoritative over workspace):
 - Unknown: State row cap: omitted 3 earlier done: req#1, req#3, req#4
 
 ## Working set
-C:\Users\Administrator\.dsh\profiles\desktop\cordis.patch.yml — read #2575
-1: # Your patch layer for this dsh profile, applied after every bundle layer:
-2: # a top-level YAML array of loader patch entries (id-targeted config
-3: # overrides, disables, and insert lists; `!!js` expressions allowed).
-4: - id: llm-pi-ai
-5:   name: "@deepseek-ai/dsh-llm-pi-ai"
-6:   config:
-7:     providers:
-8:       new-api:
-9:         displayName: 中转站
-10:         apiKeyEnv: NEW_API_API_KEY
-11:         api: openai-completions
-12:         baseURL: http://192.168.128.161:3000/v1
-… 136 lines omitted …
-148:       petStyle: whale
-149:       runningStyle: whale
-150:       replySignatureStyle: claude
-151:       greetingStyle: claude
-152:       greetingName: ""
-C:\Users\Administrator\.dsh\profiles\desktop\node_modules\@gurp-s\dsh-wsc\package.json — read #2592
-1: {
-2:   "name": "@gurp-s/dsh-wsc",
-3:   "version": "1.1.9",
-4:   "type": "module",
-5:   "description": "WSC compaction for DeepSeek Harness: model-owned 80/85 pressure, provenance-preserving checkpoints, optional view-level denoise.",
-6:   "license": "MIT",
-7:   "repository": {
-8:     "type": "git",
-9:     "url": "git+https://github.com/Gurp-S/dsh-wsc.git"
-10:   },
-11:   "homepage": "https://github.com/Gurp-S/dsh-wsc",
-12:   "bugs": {
-… 41 lines omitted …
-53:       "platform": "web",
-54:       "immediately": true,
-55:       "inject": [
-56:         "@deepseek-ai/dsh-client-ui-settings",
-57:         "@deepseek-ai/dsh-client-locale"
-58:       ]
-59:     }
-60:   }
-61: }
-C:\Users\Administrator\.dsh\profiles\desktop\node_modules\@gurp-s\dsh-wsc\engine.js — read #2615 · edited #2619 (+1/−1): "  static inject = ['llm', 'tokenMeter', 'sessions', 'sessionProjections', 'tools', 'wscConfig']"
-336:   if (Number.isInteger(workingset.sectionCap)) parts.push(`${workingset.sectionCap} characters total`)
-337:   const bounds = parts.length === 0 ? '' : ` (${parts.join(', ')})`
-338:   return (
-339:     `${TOOL_DESCRIPTION_BASE} The checkpoint carries the file state of the most recently touched files${bounds}; ` +
-340:     'files outside that set are not carried, and reading them again returns their current content.'
-341:   )
-342: }
-343: 
-344: /**
-… 20 lines omitted …
-364:     // searched enough that another search is more likely a loop than an answer.
-365:     this.retrievals = new Map()
+C:\Users\Administrator\.dsh\profiles\desktop\cordis.patch.yml — read #2575 · body omitted (read-only)
+C:\Users\Administrator\.dsh\profiles\desktop\node_modules\@gurp-s\dsh-wsc\package.json — read #2592 · body omitted (read-only)
+C:\Users\Administrator\.dsh\profiles\desktop\node_modules\@gurp-s\dsh-wsc\engine.js — read #2615 · edited #2619 (+1/−1): "  static inject = ['llm', 'tokenMeter', 'sessions', 'sessionProjections', 'tools', 'wscConfig']" · body omitted (stale)
 
 Current ledger:
 - Context: @gurp-s/dsh-wsc/engine: static inject 增加 sessionProjections 后 fiberPhase=active (read_evidence #9431).
