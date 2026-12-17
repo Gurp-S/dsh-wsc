@@ -34,8 +34,8 @@ test('reduce: a relation the ledger superseded is marked', () => {
 
 test('reduce: the answer is bounded to real requests and real keys', () => {
   const parsed = parseReduce(JSON.stringify({
-    done: [{ req: 1, why: 'retries added and npm test passed', check: 5 }, { req: 99, why: 'invented' }],
-    open: [{ req: 2, why: 'test not rerun after the edit' }],
+    done: [{ req: 1, fact: 'retries added and npm test passed', check: 5 }, { req: 99, fact: 'invented' }],
+    open: [{ req: 2, fact: 'test not rerun after the edit' }],
     next: [{ text: 'rerun npm test', req: 2 }],
     keep: ['src/report.js#retries', 'not-a-key'],
   }), { controlCount: 2, keys: new Set(['src/report.js#retries']) })
@@ -55,8 +55,8 @@ test('reduce: an explicit no-action verdict survives an empty next', () => {
 
 test('reduce: a repeated request is reported once', () => {
   const parsed = parseReduce(JSON.stringify({
-    done: [{ req: 1, why: 'a', check: 5 }],
-    open: [{ req: 1, why: 'b' }],
+    done: [{ req: 1, fact: 'a', check: 5 }],
+    open: [{ req: 1, fact: 'b' }],
   }), { controlCount: 2, keys: new Set() })
   assert.equal(parsed.done.length, 1)
   assert.equal(parsed.open.length, 0, 'the same request cannot be both done and open')
@@ -72,11 +72,11 @@ test('reduce: prose around the object is tolerated, non-JSON is not', () => {
 test('reduce: a failed check is named as the reason it is not done', () => {
   // The prompt must say a failed or aborted check is not verification; that is
   // the distinction the projection kept losing.
-  assert.match(REDUCE_PROMPT, /errored, was aborted, or reported failures is NOT verification/)
+  assert.match(REDUCE_PROMPT, /done means the work finished AND a check that ran afterwards passed/)
 })
 
 test('reduce: maxRows raises the per-field cap, default stays six', () => {
-  const done = Array.from({ length: 8 }, (_, i) => ({ req: i + 1, why: `finished ${i + 1}` }))
+  const done = Array.from({ length: 8 }, (_, i) => ({ req: i + 1, fact: `finished ${i + 1}` }))
   const answer = JSON.stringify({ done, open: [], next: [], keep: [] })
   const wide = parseReduce(answer, { controlCount: 8, keys: new Set(), maxRows: 12 })
   assert.equal(wide.done.length, 8)
@@ -87,10 +87,10 @@ test('reduce: maxRows raises the per-field cap, default stays six', () => {
 })
 
 test('reduce: the prompt owns compaction and answered completion', () => {
-  assert.match(REDUCE_PROMPT, /This handoff is itself the compaction/)
+  assert.match(REDUCE_PROMPT, /a request to compact that this handoff fulfills/)
   assert.match(REDUCE_PROMPT, /call compact_context/)
   assert.match(REDUCE_PROMPT, /answered in place/)
-  assert.match(REDUCE_PROMPT, /Put both in done with check 0/)
+  assert.match(REDUCE_PROMPT, /both go in/)
 })
 
 test('reduce: omitted wording is not reclassified as done', () => {

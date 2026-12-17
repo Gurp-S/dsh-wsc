@@ -38,7 +38,7 @@ test('single: prose around the object is tolerated, junk is not', () => {
 })
 
 test('single: the prompt states the verification rule and the one-line caps', () => {
-  assert.match(SINGLE_PROMPT, /errored, was aborted, or reported failures is NOT verification/)
+  assert.match(SINGLE_PROMPT, /done means the work finished AND a check that ran afterwards passed/)
   assert.match(SINGLE_PROMPT, /no newline, no "\|", no markdown/)
   assert.match(SINGLE_PROMPT, /\{relations\}/)
 })
@@ -61,12 +61,12 @@ test('single: a request with no state is accounted for, not silent', () => {
 })
 
 test('single: numbers keep a build anchor when known and never get a refusal marker', () => {
-  assert.match(SINGLE_PROMPT, /append that anchor in square brackets inside the same line/)
-  assert.match(SINGLE_PROMPT, /keep the relation without a bracket/)
-  assert.match(SINGLE_PROMPT, /never write "anchor missing"/)
+  assert.match(SINGLE_PROMPT, /append it in square brackets/)
+  assert.match(SINGLE_PROMPT, /never drop the relation for lack of one/)
+  assert.match(SINGLE_PROMPT, /No anchor given, no bracket/)
   assert.match(SINGLE_PROMPT, /passed\/scored\/total/)
   assert.match(SINGLE_PROMPT, /"omitted"/)
-  assert.match(SINGLE_PROMPT, /cite the tool-result message/)
+  assert.match(SINGLE_PROMPT, /cite the \[mN tool\] message/)
 })
 
 test('single: the parser does not infer done from omitted wording', () => {
@@ -88,9 +88,9 @@ test('single: the parser does not infer done from omitted wording', () => {
 })
 
 test('single: the prompt owns compaction and answered completion', () => {
-  assert.match(SINGLE_PROMPT, /This handoff is itself the compaction/)
+  assert.match(SINGLE_PROMPT, /a request asks only to compact context, this handoff fulfills it/)
   assert.match(SINGLE_PROMPT, /call compact_context/)
   assert.match(SINGLE_PROMPT, /answered in place/)
-  assert.match(SINGLE_PROMPT, /Put both in done with check 0/)
-  assert.match(SINGLE_PROMPT, /Do not use omitted for answered-in-place requests/)
+  assert.match(SINGLE_PROMPT, /a request to compact that this handoff fulfills/)
+  assert.match(SINGLE_PROMPT, /do not use it for answered-in-place requests/)
 })
