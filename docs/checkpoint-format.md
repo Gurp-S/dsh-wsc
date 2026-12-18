@@ -17,7 +17,7 @@ Ledger (current):                                      ← 按优先级排序的
 ## Recent changes
 Checks: src/report.js was edited at #123; the check at #140 (npm test) reported: ok.
 Observed values (fetch by key): [V1] …
-Evidence index (fetch by key): [E1] … (read_evidence #214)
+Evidence index (fetch by key): [E1] … (read_history #214)
 ```
 
 ## 各区块的来源
@@ -34,7 +34,7 @@ Evidence index (fetch by key): [E1] … (read_evidence #214)
 
 ## 可回查约定
 
-- `edit #N` / `check #N` / `read_evidence #N` / `read_history #N` 都是**会话事件 seq**，
+- `edit #N` / `check #N` / `read_history #N` 都是**会话事件 seq**，
   不是区域位置。`receiptSeq: true`（默认）保证回执在写入 journal 时就是 seq。
 - 账本超上限、索引被裁掉时，检查点会写明“还有多少条未展示”，并保留其 seq；
   恢复模型可以按序号取回，而不是猜测。
