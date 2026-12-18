@@ -41,7 +41,7 @@ test('single: the prompt states the verification rule and the one-line caps', ()
   assert.match(SINGLE_PROMPT, /done means the work finished AND a check that ran afterwards passed/)
   assert.match(SINGLE_PROMPT, /no newline, no "\|", no markdown/)
   assert.match(SINGLE_PROMPT, /\{relations\}/)
-}  assert.match(SINGLE_PROMPT, /Do not call any tool and do not write a transcript/)
+  assert.match(SINGLE_PROMPT, /Do not call any tool and do not write a transcript/)
 })
 
 test('single: a tool-call transcript is recognized as its own shape', () => {
