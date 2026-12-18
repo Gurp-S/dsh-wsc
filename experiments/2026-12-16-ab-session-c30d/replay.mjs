@@ -527,6 +527,7 @@ async function main() {
     : (numbered, prior, instruction, budget) =>
         apiCall([numbered.text, prior, instruction], budget, 'single')
 
+  const priorLedgerIds = new Set(journal.entries().map((entry) => entry.id))
   let result = await runSinglePass(messages, journal, extractionOptions)
   if (cachedAnswer === null && !(result.usable > 0 && result.single)
       && result.gaps.some((gap) => gap.includes('not a JSON object'))) {
@@ -663,6 +664,8 @@ async function main() {
     latestControl: latestControlText,
     relevanceTerms: significantTerms(latestControlText),
     ledger: ledgerForPassage,
+    ledgerCurrentIds: new Set(ledgerForPassage
+      .filter((entry) => !priorLedgerIds.has(entry.id)).map((entry) => entry.id)),
     ledgerMaxBytes: commandMode ? settings.nosigLedgerBytes : (settings.ledgerCapBytes ?? 0),
     ledgerFloor: settings.ledgerFloor !== false,
     archived: scoped.archived.length,

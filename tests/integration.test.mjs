@@ -143,6 +143,6 @@ test('integration: the payload carries the second working set for a read and an 
   assert.ok(built.text.includes('## Working set'), 'the payload has a working set section')
   assert.match(built.text, /read #\d+/, 'the section is dated by the read it came from')
   assert.match(built.text, /src\/planner\.js/, 'the file the region read is named')
-  assert.match(built.text, /line two/, 'the body the model last saw is still there')
-  assert.match(built.text, /edited #\d+/, 'the edit is carried as a delta, not a second copy of the body')
+  assert.doesNotMatch(built.text, /line two/, 'no file body is carried; the path and address point at the file')
+  assert.match(built.text, /edit #\d+/, 'the edit is carried as an address, not a diff')
 })

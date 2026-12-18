@@ -443,7 +443,7 @@ test('state: long rows keep an explicit truncation marker', () => {
   assert.ok(state.done[0].endsWith('…'))
 })
 
-test('state: omitted requests become separate diagnostic rows', () => {
+test('state: omitted requests fold into one row with their req numbers', () => {
   const omitted = [
     'req#1 (单字“继续”，无独立工作)',
     'req#2 (错误日志，已修复)',
@@ -453,14 +453,6 @@ test('state: omitted requests become separate diagnostic rows', () => {
     'req#9 (桥接完整度分析)',
   ]
   const rows = notTrackedRows(omitted, 6)
-  assert.equal(rows.length, 6)
-  assert.ok(rows.every((row) => row.startsWith('Not tracked: req#')))
-  assert.equal(rows.at(-1), 'Not tracked: req#9 (桥接完整度分析)')
-})
-
-test('state: omitted rows disclose a row-cap overflow', () => {
-  const omitted = Array.from({ length: 8 }, (_, i) => `req#${i + 1} (reason)`)
-  const rows = notTrackedRows(omitted, 6)
-  assert.equal(rows.length, 6)
-  assert.match(rows.at(-1), /^Not tracked: 3 further requests not listed/)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0], 'Not tracked: 6 requests (req#1, req#2, req#3, req#4, req#5, req#9); reasons in session log')
 })

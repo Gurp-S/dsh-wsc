@@ -16,71 +16,48 @@ const readThenEdit = (body = 'line one\nline two') => [
   asst('Rewriting the resolver.', call('c2', 'edit', { path: 'src/planner.js', old_string: 'line one', new_string: 'line 1' })),
 ]
 
-test('an edited file keeps its body and carries the delta', () => {
+test('an edited file is an address line: read, then the edit address', () => {
   const text = buildWorkingSet(readThenEdit()).join('\n')
-  assert.match(text, /src\/planner\.js — read #0/)
-  assert.match(text, /edited #2 \(\+1\/−1\): "line 1"/)
-  assert.match(text, /line two/)
+  assert.equal(text, 'src/planner.js — read #0 · edit #2')
 })
 
-test('a read with no later touch quotes its own role', () => {
-  const text = buildWorkingSet(readThenEdit().slice(0, 2)).join('\n')
-  assert.match(text, /role: "Checking the planner resolver\."/)
+test('bodies and diffs are never carried', () => {
+  const text = buildWorkingSet(readThenEdit()).join('\n')
+  assert.doesNotMatch(text, /line two|line 1|edited #|body omitted|role/)
 })
 
-test('bodies=edited drops read-only bodies and keeps edited bodies', () => {
+test('a read-only file carries its read address only', () => {
   const text = buildWorkingSet([
     ...readThenEdit(),
     asst('Reading config.', call('c9', 'read', { path: 'config.yml' })),
     result('c9', 'provider: test'),
-  ], { bodies: 'edited' }).join('\n')
+  ]).join('\n')
   assert.doesNotMatch(text, /provider: test/)
   assert.match(text, /config\.yml — read #3/)
-  assert.match(text, /body omitted \(read-only\)/)
-  assert.match(text, /line two/)
-  assert.match(text, /edited #2/)
 })
 
-test('bodies=edited keeps a written file body', () => {
+test('a written file carries its write address only', () => {
   const text = buildWorkingSet([
     asst('Writing the file.', call('w1', 'write', { path: 'src/new.js', content: 'export const x = 1' })),
-  ], { bodies: 'edited' }).join('\n')
-  assert.match(text, /src\/new\.js — write #0/)
-  assert.match(text, /export const x = 1/)
+  ]).join('\n')
+  assert.equal(text, 'src/new.js — write #0')
+  assert.doesNotMatch(text, /export const x/)
 })
 
-test('bodies=current omits a stale edited body but keeps the edit delta', () => {
-  const text = buildWorkingSet(readThenEdit(), { bodies: 'current' }).join('\n')
-  assert.doesNotMatch(text, /line two/)
-  assert.match(text, /body omitted \(stale\)/)
-  assert.match(text, /edited #2 \(\+1\/−1\): "line 1"/)
-})
-
-test('bodies=current keeps a body after a re-read incorporates the edit', () => {
-  const text = buildWorkingSet([
-    ...readThenEdit(),
-    asst('Re-reading.', call('c3', 'read', { path: 'src/planner.js' })),
-    result('c3', 'line 1\nline two'),
-  ], { bodies: 'current' }).join('\n')
-  assert.match(text, /line 1/)
-  assert.doesNotMatch(text, /body omitted/)
-})
-
-test('the role line follows the latest touch, not the read', () => {
+test('the role line is not carried, even after a later edit', () => {
   const text = buildWorkingSet([
     ...readThenEdit(),
     asst('Caching the resolver result.', call('c3', 'edit', { path: 'src/planner.js', old_string: 'line 1', new_string: 'line 1 cached' })),
   ]).join('\n')
-  assert.match(text, /role at #\d+: "Caching the resolver result\."/)
-  assert.doesNotMatch(text, /role: "Checking the planner resolver\./)
+  assert.equal(text, 'src/planner.js — read #0 · edit #2 · edit #3')
+  assert.doesNotMatch(text, /role|Caching/)
 })
 
-test('a section re-parsed from a checkpoint keeps body, role and delta', () => {
+test('a section re-parsed from a checkpoint keeps the file and its addresses', () => {
   const first = buildWorkingSet(readThenEdit()).join('\n')
   const again = buildWorkingSet([], { seed: `## Working set\n\n${first}\n` }).join('\n')
-  assert.match(again, /line two/)
-  assert.match(again, /role at #2: "Rewriting the resolver\."/)
-  assert.match(again, /edited #2 \(\+1\/−1\)/)
+  assert.match(again, /src\/planner\.js — read #0/)
+  assert.match(again, /edit #2/)
 })
 
 test('a re-read clears edits it already contains', () => {
@@ -90,7 +67,7 @@ test('a re-read clears edits it already contains', () => {
     asst('Re-reading.', call('c3', 'read', { path: 'src/planner.js' })),
     result('c3', 'line 1\nline two'),
   ])
-  assert.doesNotMatch(tracker.items().join('\n'), /edited #/)
+  assert.doesNotMatch(tracker.items().join('\n'), /edit #/)
 })
 
 test('the section never exceeds its ceiling and drops whole files', () => {
@@ -133,16 +110,4 @@ test('a file under the OS temp directory is not carried', () => {
   ]).join('\n')
   assert.doesNotMatch(text, /notes\.txt|scratch/)
   assert.match(text, /src\/planner\.js/)
-})
-
-test('body headings are escaped so quoted file text cannot open a section', () => {
-  const body = '# Plan\n\n## 0. Reading premise\n\n```bash\n# not a heading\n```\n## Tail'
-  const text = buildWorkingSet([
-    asst('Reading the plan.', call('c1', 'read', { path: 'docs/plan.md' })),
-    result('c1', body),
-  ]).join('\n')
-  assert.match(text, /\\# Plan/)
-  assert.match(text, /\\## 0\. Reading premise/)
-  assert.match(text, /```bash\n# not a heading\n```/)
-  assert.ok(!/^## /m.test(text))
 })

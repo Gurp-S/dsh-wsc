@@ -1178,6 +1178,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // Model-written next rows live on the extraction result, which is built
     // inside the provider branch but consumed by the state assembly below.
     let extraction = null
+    // Entries already in the journal before this pass: older rounds render as
+    // an index, only what this compaction writes gets full claim lines.
+    const priorLedgerIds = new Set(journal.entries().map((entry) => entry.id))
     // The reduce stage's handoff, when enabled. Declared here because it is
     // produced inside the provider branch and consumed by the state assembly.
     let reduceResult = null
@@ -1665,7 +1668,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const latestControlText = settings.passageLatest === false
       ? ''
       : ((commandMode || headMode ? allControls.at(-1) : control.at(-1)) ?? '')
+    const currentLedgerIds = new Set(journal.entries()
+      .filter((entry) => !priorLedgerIds.has(entry.id)).map((entry) => entry.id))
     const passage = renderPassage({
+      ledgerCurrentIds: currentLedgerIds,
       control: commandMode || headMode ? [] : control,
       commandState: commandBlock,
       board: commandMode ? '' : board,

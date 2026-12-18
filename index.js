@@ -423,7 +423,7 @@ export default class WscConfigService extends Service {
       workingset:
         options.payloadWorkingset === true || options.passageWorkingset === true
           ? {
-              maxFiles: 3,
+              maxFiles: 10,
               capChars: Number.isInteger(options.payloadWorkingsetItemCap)
                 ? Math.max(200, options.payloadWorkingsetItemCap)
                 : 1200,
