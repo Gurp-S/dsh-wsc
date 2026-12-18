@@ -413,18 +413,18 @@ test('state: a real suite run still verifies the edit', () => {
   assert.equal(receiptsFromRows(rows)[0].check, 3)
 })
 
-test('state: stateRows raises the per-field cap, default stays six', () => {
+test('state: stateRows raises the per-field cap, default is ten', () => {
   const controls = Array.from({ length: 8 }, (_, index) => `request ${index + 1}`)
   const served = [1, 2, 3, 4, 5, 6, 7, 8]
   const wide = engineState([], [], [], { controls, served, stateRows: 12 })
   assert.equal(wide.unknown.length, 8)
   const narrow = engineState([], [], [], { controls, served })
-  assert.equal(narrow.unknown.length, 6)
+  assert.equal(narrow.unknown.length, 8)
 
   const eight = { done: Array.from({ length: 8 }, (_, i) => `done ${i + 1}`),
     open: [], next: [], unknown: [] }
   assert.equal(asCheckpointState(eight, { stateRows: 12 }).done.length, 8)
-  assert.equal(asCheckpointState(eight).done.length, 6)
+  assert.equal(asCheckpointState(eight).done.length, 8)
 })
 
 test('state: the state reader accepts what a configured cap publishes', () => {

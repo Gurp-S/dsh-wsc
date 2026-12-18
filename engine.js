@@ -40,8 +40,8 @@ import { applyModelNext } from './lib/next-model.js'
 import { buildReduceInput, parseReduce, REDUCE_PROMPT } from './lib/reduce.js'
 import { cleanEntryText, denoiseLedger } from './lib/ledger-denoise.js'
 import {
-  asCheckpointState, engineState, goalObjective, notTrackedRows, receiptsFromRows, recentChanges,
-  recentReceipts, significantTerms,
+  asCheckpointState, engineState, goalObjective, notTrackedRows, pathSegmentsOf, receiptsFromRows,
+  recentChanges, recentReceipts, significantTerms,
 } from './lib/state.js'
 import { hardLimitIndex, historyIndex, indexSourceCount } from './lib/evidence-index.js'
 import { renderPassage, windowControl, previewLongControls } from './lib/passage.js'
@@ -311,7 +311,9 @@ function ledgerSources(session) {
         }
       }
       const path = args?.path ?? args?.file_path ?? args?.target_file ?? args?.notebook_path
-      calls.push({ name: block.name, path: typeof path === 'string' ? path : null })
+      const command = args?.command ?? args?.cmd
+      calls.push({ name: block.name, path: typeof path === 'string' ? path : null,
+        command: typeof command === 'string' ? command : null })
     }
     rows.push({
       id: `seq:${event.seq}`,
@@ -874,13 +876,32 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       this.retrievals.set(sessionId, count)
       return count >= NUDGE_AFTER ? `\n\n${nudgeText(count)}` : ''
     }
+    const readEvidenceSuffix = (session, seq, args) => {
+      let result
+      try {
+        const index = loadEvidence(resolveHome(), session.id)
+        const { store, access } = sessionStore(session, index, fullText)
+        result = readEvidence(store, access, seq, { offset: args?.offset, limit: args?.limit })
+      } catch {
+        return ''
+      }
+      const body = String(result.content ?? '')
+      const bounds = result.complete
+        ? ''
+        : `\n[bytes ${result.offset}-${result.offset + result.length} of ${result.total_bytes}]`
+      return `\n${body}${bounds}` +
+        `\n[read_sha256=${result.read_sha256}; object_sha256=${result.object_sha256}]`
+    }
+
     agent.ctx.tools.register({
       name: 'read_history',
       description:
         'Read earlier conversation events that were compacted away. Use seq to read one event by sequence number, ' +
         'or query to find literal text across the session history. Read-only. ' +
         'The session log is the authoritative record of past user instructions and tool outputs: when it conflicts ' +
-        'with the current workspace, report the conflict instead of assuming the workspace is correct.' +
+        'with the current workspace, report the conflict instead of assuming the workspace is correct. ' +
+        'When seq addresses a shadowed observation, the read also returns its canonical bytes and integrity hashes; ' +
+        'offset and limit are bytes.' +
         (receiptHistory ? ' receipt_seq returns a paired original tool invocation and result; receipt_query is a literal match in that result.' : ''),
       parameters: {
         type: 'object',
@@ -888,6 +909,8 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         properties: {
           seq: { type: 'integer', description: 'Exact event sequence number to read.' },
           query: { type: 'string', description: 'Literal text to find in earlier events.' },
+          offset: { type: 'integer', description: 'Byte offset of the first byte to return for a shadowed observation.' },
+          limit: { type: 'integer', description: 'Maximum number of bytes to return for a shadowed observation.' },
           ...(receiptHistory ? {
             receipt_seq: { type: 'integer', description: 'Original tool receipt sequence number.' },
             receipt_query: { type: 'string', description: 'Optional case-sensitive literal within the original receipt body.' },
@@ -935,7 +958,11 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           const text = message === null || message === undefined ? `[${event.type}]` : fullText(message)
           const adjacent = adjacentResult(seq)
           const suffix = adjacent === null ? '' : `\n↳ tool result #${adjacent.seq}: ${adjacent.text}`
-          return { text: clip(text, 6000) + suffix + note(), matches: 1 }
+          // A shadowed observation keeps canonical bytes that the event text
+          // only summarizes; hand them over in the same call so the reader does
+          // not have to guess which tool holds the exact bytes.
+          const evidence = readEvidenceSuffix(session, seq, args)
+          return { text: clip(text, 6000) + suffix + evidence + note(), matches: 1 }
         }
 
         const query = typeof args?.query === 'string' ? args.query.trim() : ''
@@ -968,93 +995,6 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       },
     })
 
-    agent.ctx.tools.register({
-      name: 'read_evidence',
-      description:
-        'Read exact bytes of one shadowed observation. seq must be an event that a compaction shadowed; the read ' +
-        'returns canonical bytes, byte bounds and integrity hashes. offset and limit are bytes. Read-only. ' +
-        'The session log is the authoritative record of past user instructions and tool outputs: when it conflicts ' +
-        'with the current workspace, report the conflict instead of assuming the workspace is correct.',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          seq: { type: 'integer', description: 'Event sequence number of a shadowed observation.' },
-          offset: { type: 'integer', description: 'Byte offset of the first byte to return.' },
-          limit: { type: 'integer', description: 'Maximum number of bytes to return.' },
-        },
-        required: ['seq'],
-      },
-      output: {
-        schema: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            text: { type: 'string' },
-            // Outside the exact bytes on purpose: `text` stays canonical and
-            // hash-verifiable, the guidance travels beside it.
-            note: { type: 'string' },
-            offset: { type: 'integer' },
-            length: { type: 'integer' },
-            total_bytes: { type: 'integer' },
-            complete: { type: 'boolean' },
-            read_sha256: { type: 'string' },
-            object_sha256: { type: 'string' },
-          },
-          required: ['text', 'offset', 'length', 'total_bytes', 'complete', 'read_sha256', 'object_sha256'],
-        },
-        render: (_args, value) => [
-          {
-            type: 'text',
-            text: (value.complete
-              ? String(value.text ?? '')
-              : `${String(value.text ?? '')}\n[bytes ${value.offset}-${value.offset + value.length} of ${value.total_bytes}]`) +
-              (value.note ? `\n\n${value.note}` : ''),
-          },
-        ],
-      },
-      execute: async (args, exec) => {
-        if (exec.agent === undefined) throw new Error('read_evidence requires an agent Session')
-        const session = exec.agent.session
-        const seq = Number(args?.seq)
-        if (!Number.isInteger(seq)) throw new Error('read_evidence requires an integer seq')
-        const index = loadEvidence(resolveHome(), session.id)
-        const { store, access } = sessionStore(session, index, fullText)
-        let result
-        try {
-          result = readEvidence(store, access, seq, { offset: args?.offset, limit: args?.limit })
-        } catch (error) {
-          // An addressed text event usually means the caller is one hop away
-          // from the paired tool result; name the nearest observation instead
-          // of leaving a dead end. Paired results follow their call, so search
-          // forward before falling back to older events.
-          let nearest = null
-          const candidates = []
-          for (let n = seq + 1; n <= seq + 3; n += 1) candidates.push(n)
-          for (let n = seq - 1; n >= seq - 3; n -= 1) candidates.push(n)
-          for (const n of candidates) {
-            const event = eventAt(session, n)
-            if (event === undefined) continue
-            const message = session.deriveEventMessage(event)
-            if (!isToolResultMessage(message)) continue
-            nearest = n
-            break
-          }
-          throw new Error(`${error.message ?? error}` +
-            (nearest === null ? '' : `; nearest shadowed tool result is #${nearest}`))
-        }
-        return {
-          text: result.content,
-          note: closureNote(session.id),
-          offset: result.offset,
-          length: result.length,
-          total_bytes: result.total_bytes,
-          complete: result.complete,
-          read_sha256: result.read_sha256,
-          object_sha256: result.object_sha256,
-        }
-      },
-    })
   }
 
   /**
@@ -1569,8 +1509,18 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       path: row.path, edit: row.edit, check: row.check, terms: termsOf(row.editText, 12),
     })))
     const receipts = recentReceipts(receiptRows)
+    const touchedPaths = rows.flatMap((row) => (row.calls ?? []).flatMap((call) => {
+      const out = []
+      if (typeof call.path === 'string' && call.path.length > 0) out.push(call.path)
+      if (typeof call.command === 'string') {
+        for (const match of call.command.matchAll(/[A-Za-z0-9_./\-]+\.[A-Za-z0-9]{1,5}/g)) out.push(match[0])
+      }
+      return out
+    }))
+    const pathSegments = pathSegmentsOf(touchedPaths)
     const projected = engineState(journal.entries(), rows, mechanical, {
       controls: settings.stateFromControls === false ? [] : stateControls,
+      pathSegments,
       stateRows: settings.stateRows,
       // Requests the extractor declared this region serves. The projection
       // judges them by the receipts that follow, so a request no longer needs

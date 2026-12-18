@@ -422,6 +422,7 @@ async function main() {
 
   const apiAttempts = []
   let lastModelContent = null
+  let lastModelReasoning = null
   const apiCall = async (blocks, budget, attemptLabel) => {
     const key = readFileSync(resolve(args.keyFile), 'utf8').trim()
     const body = {
@@ -480,6 +481,11 @@ async function main() {
       apiAttempts.push(record)
       if (typeof content !== 'string' || content.trim() === '') {
         throw new Error(`API returned empty content (finish=${record.finish ?? '?'})`)
+      }
+      const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning
+      if (typeof reasoning === 'string' && reasoning.length > 0) {
+        record.reasoningChars = reasoning.length
+        lastModelReasoning = reasoning
       }
       lastModelContent = content
       return content
@@ -540,6 +546,7 @@ async function main() {
   }, null, 2)}\n`)
   const rawAnswer = cachedAnswer ?? lastModelContent
   if (rawAnswer !== null) writeFileSync(join(outDir, 'model-answer.txt'), rawAnswer)
+  if (lastModelReasoning !== null) writeFileSync(join(outDir, 'model-reasoning.txt'), lastModelReasoning)
   if (!(result.usable > 0 && result.single)) {
     throw new Error(`extraction failed: ${(result.gaps ?? []).join('; ') || 'no usable answer'}`)
   }

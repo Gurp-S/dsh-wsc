@@ -84,7 +84,7 @@ test('values: checkpoint renders the section inside its budget', () => {
   const built = buildCheckpoint({ messages }, { values, structuredState: false, maxChars: 4000 })
   assert.match(built.text, /## Observed values \(fetch by key\)/)
   assert.match(built.text, /DEFAULT_REPORT_LIMIT = 20/)
-  assert.match(built.text, /\(read_evidence #3\)/)
+  assert.match(built.text, /\(read_history #3\)/)
 })
 
 test('values: a wrapped read result names its content, not the envelope', () => {

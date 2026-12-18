@@ -405,3 +405,17 @@ discussion in the report, not yet implemented.
 ## Composition gaps
 
 - `standard` preset is not overridden; only `cordis` uses the WSC engine.
+
+## Open: ledger entries wasted by the byte cap (2026-12-18)
+
+Long session `session-f36e57c7` (538 rows, 30 requests, 6 compactions, 1,979
+journal lines): the extractor wrote 160 active ledger entries in the current
+scope; `capLedger(160, ledgerCapBytes=8000)` kept 49 (3,812 chars) and dropped
+111 — 70% of what the model wrote — with one disclosure line
+(`111 lower-priority ledger entries omitted by the byte cap`).
+`scopeLedger` had already archived 864 older entries outside the scope.
+
+So the 111 entries were paid for (model output) and never used. Options to
+weigh before touching anything: cap the number of entries the extractor is
+told to write, raise/lower `ledgerCapBytes`, or accept the loss. Not done yet;
+needs a decision and an A/B.

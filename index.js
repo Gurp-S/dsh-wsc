@@ -159,7 +159,7 @@ export const Config = z.object({
   // Per-field row cap for done/open/next/unknown. The reference keeps six; a
   // long session whose requests outnumber the cap loses rows, and the
   // checkpoint is still far under its byte budget. 24 is the read-side maximum.
-  stateRows: live(z.number().step(1).min(1).max(24), 6),
+  stateRows: live(z.number().step(1).min(1).max(24), 10),
   // A compact newest-edit block and a latest-request banner. Both are small;
   // off reproduces the ranked-ledger-only checkpoint.
   passageRecent: live(z.boolean(), true),
@@ -408,7 +408,7 @@ export default class WscConfigService extends Service {
       stateFromControls: options.stateFromControls !== false,
       stateRows:
         Number.isInteger(options.stateRows) && options.stateRows >= 1
-          ? Math.min(24, options.stateRows) : 6,
+          ? Math.min(24, options.stateRows) : 10,
       passageRecent: options.passageRecent !== false,
       passageLatest: options.passageLatest !== false,
       closureNudge: options.closureNudge !== false,

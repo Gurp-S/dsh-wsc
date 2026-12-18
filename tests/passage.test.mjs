@@ -54,9 +54,9 @@ test('passage: values render newest first and name archived keys', () => {
     { key: 'V1', label: 'a.txt: one', terms: ['a.txt'], text: 'one', seq: 11 },
     { key: 'V2', label: 'a.txt: two', terms: ['a.txt'], text: 'two', seq: 12 },
   ]
-  assert.equal(valuesText(values), 'Observed values (fetch by key): [V2] a.txt: two (read_evidence #12); [V1] a.txt: one (read_evidence #11).')
+  assert.equal(valuesText(values), 'Observed values (fetch by key): [V2] a.txt: two (read_history #12); [V1] a.txt: one (read_history #11).')
   assert.equal(valuesText(values, [], 1),
-    'Observed values (fetch by key): [V2] a.txt: two (read_evidence #12). 1 older values archived: fetch V1.')
+    'Observed values (fetch by key): [V2] a.txt: two (read_history #12). 1 older values archived: fetch V1.')
   assert.equal(valuesText(values, [], 0), 'Observed values archived: fetch V2, V1.')
 })
 
@@ -96,7 +96,7 @@ test('index: observations fetch the result seq and calls fetch the call seq', ()
   const read = index.find((row) => row.kind === 'read')
   const edit = index.find((row) => row.kind === 'edit')
   assert.equal(read.seq, 2, 'the read points at the result event, not the call')
-  assert.equal(read.tool, 'read_evidence')
+  assert.equal(read.tool, 'read_history')
   assert.equal(edit.seq, 3, 'the edit keeps the call that holds old/new')
   assert.equal(edit.tool, 'read_history')
 })
@@ -390,7 +390,7 @@ test('passage: only values a ledger row states are rendered, and as key pointers
     { key: 'V2', label: 'src/b.js: TIMEOUT = 900', text: 'TIMEOUT = 900', terms: [], seq: 9 },
   ]
   const text = renderPassage({ control: [], ledger, values, budget: 4096 })
-  assert.match(text, /\[V1\] read_evidence #7/)
+  assert.match(text, /\[V1\] read_history #7/)
   assert.ok(!text.includes('[V2]'), 'an unreferenced value is not addressable')
   assert.match(text, /1 values not referenced by any relation archived/)
 })
@@ -422,7 +422,7 @@ test('passage: a fact entry points at the shadowed bytes that carry it', () => {
     ledger: [{ id: 'a', kind: 'fact', text: 'PORT=8443, MAX_RETRIES=5', status: 'active', sourceSeq: 2378, order: 1 }],
     budget: 4096,
   })
-  assert.match(text, /PORT=8443, MAX_RETRIES=5 \(read_evidence #2378\)\./)
+  assert.match(text, /PORT=8443, MAX_RETRIES=5 \(read_history #2378\)\./)
 })
 
 test('passage: source pointers are capped to the newest eight entries', () => {
@@ -431,10 +431,10 @@ test('passage: source pointers are capped to the newest eight entries', () => {
     sourceSeq: 100 + index, order: index,
   }))
   const text = renderPassage({ control: [], ledger, budget: 4096 })
-  assert.equal((text.match(/read_evidence #/g) ?? []).length, 8)
+  assert.equal((text.match(/read_history #/g) ?? []).length, 8)
   assert.doesNotMatch(text, /val0 = 0 \(read_evidence/)
   assert.doesNotMatch(text, /val1 = 1 \(read_evidence/)
-  assert.match(text, /val9 = 9 \(read_evidence #109\)/)
+  assert.match(text, /val9 = 9 \(read_history #109\)/)
 })
 
 test('passage: a stale anchor-missing marker never reaches the reader', () => {
