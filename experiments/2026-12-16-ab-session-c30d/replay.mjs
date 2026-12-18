@@ -29,6 +29,7 @@ import {
   significantTerms,
 } from '../../lib/state.js'
 import { LedgerJournal, numberedSegment, runSinglePass } from '../../lib/nosig.js'
+import { SINGLE_RETRY_CORRECTION } from '../../lib/single.js'
 import { messageText as projectMessageText, toolResultOf } from '../../lib/projection.js'
 import { regionValueRows, setWorkspaceRoot, termsOf } from '../../lib/values.js'
 import { cleanEntryText, denoiseLedger } from '../../lib/ledger-denoise.js'
@@ -538,7 +539,7 @@ async function main() {
   let result = await runSinglePass(messages, journal, extractionOptions)
   if (cachedAnswer === null && !(result.usable > 0 && result.single)
       && result.gaps.some((gap) => gap.includes('not a JSON object'))) {
-    const retry = await runSinglePass(messages, journal, extractionOptions)
+    const retry = await runSinglePass(messages, journal, { ...extractionOptions, correction: SINGLE_RETRY_CORRECTION })
     result = { ...retry, gaps: [...result.gaps, ...retry.gaps], shapeRetried: true }
   }
   writeFileSync(join(outDir, 'extraction-result.json'), `${JSON.stringify({

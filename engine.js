@@ -38,6 +38,7 @@ import { errorContextOf, errorPinOf } from './lib/error-pin.js'
 import { planTextsOf, progressRows, renderProgress } from './lib/progress.js'
 import { applyModelNext } from './lib/next-model.js'
 import { buildReduceInput, parseReduce, REDUCE_PROMPT } from './lib/reduce.js'
+import { SINGLE_RETRY_CORRECTION } from './lib/single.js'
 import { cleanEntryText, denoiseLedger } from './lib/ledger-denoise.js'
 import {
   asCheckpointState, engineState, goalObjective, notTrackedRows, pathSegmentsOf, receiptsFromRows,
@@ -1311,15 +1312,18 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // region the window cannot hold, or for an answer that produced nothing.
       const dispatch = async (options) => {
         if (singlePass) {
-          const attempt = () => runSinglePass(messages, journal, {
+          const attempt = (correction) => runSinglePass(messages, journal, {
             ...options,
+            correction,
             controlCount: controlEntriesNow.length,
             relationsCap: settings.nosigSingleRelations,
             singleMaxTokens: settings.nosigSingleMaxTokens,
             evidence: settings.nosigSingleEvidence !== false,
             stateRows: settings.stateRows,
           })
+          const sawToolCall = (result) => result.gaps?.some((gap) => gap.includes('tool-call transcript')) === true
           let single = await attempt()
+          let toolCallShape = sawToolCall(single)
           // runSinglePass retries transport failures in place but returns at
           // once when the answer is not a JSON object. At 512K-1M tokens that
           // shape failure is usually a one-off; one more single call is far
@@ -1327,7 +1331,8 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           // the measured runs, produced a checkpoint without request state).
           if (!(single.usable > 0 && single.single)
               && single.gaps.some((gap) => gap.includes('not a JSON object'))) {
-            const retry = await attempt()
+            const retry = await attempt(SINGLE_RETRY_CORRECTION)
+            toolCallShape = toolCallShape || sawToolCall(retry)
             if (retry.usable > 0 && retry.single) {
               telemetry.single = { ...(telemetry.single ?? {}), shapeRetried: true }
               single = retry
@@ -1338,6 +1343,13 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           if (single.usable > 0 && single.single) {
             reduceResult = single.single
             return single
+          }
+          // A reply shaped like a tool call means the model tried to continue the
+          // session instead of writing the handoff. Fail open like the native
+          // compactor: the history stays, and no segmented calls are spent.
+          if (toolCallShape) {
+            telemetry.single = { ...(telemetry.single ?? {}), declined: true, toolCallShape: true, gaps: single.gaps.slice(0, 3) }
+            return { ...single, usable: 0 }
           }
           // Keep the reason the single call failed: "fell back" alone hides
           // whether it was a truncation, a transport error, or a rejected shape.

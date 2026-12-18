@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { readSingle, SINGLE_PROMPT } from '../lib/single.js'
+import { hasToolCallShape, readSingle, SINGLE_PROMPT } from '../lib/single.js'
 
 test('single: relations and state are read from one answer', () => {
   const read = readSingle(JSON.stringify({
@@ -41,6 +41,14 @@ test('single: the prompt states the verification rule and the one-line caps', ()
   assert.match(SINGLE_PROMPT, /done means the work finished AND a check that ran afterwards passed/)
   assert.match(SINGLE_PROMPT, /no newline, no "\|", no markdown/)
   assert.match(SINGLE_PROMPT, /\{relations\}/)
+}  assert.match(SINGLE_PROMPT, /Do not call any tool and do not write a transcript/)
+})
+
+test('single: a tool-call transcript is recognized as its own shape', () => {
+  assert.equal(hasToolCallShape('[m539 assistant] [tool-call read {"file_path":"a.js"}]'), true)
+  assert.equal(hasToolCallShape('foo </｜｜DSML｜｜ calls>'), true)
+  assert.equal(hasToolCallShape('<tool_call>read</tool_call>'), true)
+  assert.equal(hasToolCallShape('{"relations":[],"done":[]}'), false)
 })
 
 test('single: a request with no state is accounted for, not silent', () => {
