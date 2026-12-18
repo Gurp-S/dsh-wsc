@@ -419,3 +419,40 @@ So the 111 entries were paid for (model output) and never used. Options to
 weigh before touching anything: cap the number of entries the extractor is
 told to write, raise/lower `ledgerCapBytes`, or accept the loss. Not done yet;
 needs a decision and an A/B.
+
+## Open: single-pass answer rejected as JSON, retry pays twice (2026-12-18)
+
+Replay of `session-f36e57c7` on commit `f0452ea` (current code, API
+`D-deepseek-flash`, out dir `replay_f36_api1`): the first single-pass call
+returned HTTP 200 `finish=stop`, 6,145 completion tokens (3,586 reasoning +
+2,559 written), 6,140 content chars, and `readSingle` returned null
+(`single: answer was not a JSON object (6140 chars)`). `replay.mjs` retried
+once: 18,584 completion tokens (14,827 reasoning + 3,757 written), accepted
+28 relations. Total 24,729 completion tokens for one compaction; the failed
+call cost 6,145 tokens.
+
+Cause is unknown: `replay.mjs` overwrote `model-answer.txt` with the retry's
+text, so the rejected 6,140-char answer was lost. `readSingle` only repairs
+bare cite/serve refs (`quotedRefs`), so either the first answer had another
+JSON syntax error or was not a JSON object. Per-attempt files
+(`model-answer-attempt-N.txt`, `model-reasoning-attempt-N.txt`) are now
+written by `replay.mjs` so the next failure keeps its raw text. Not fixed in
+the engine; needs a reproduced failure to diagnose.
+
+Reproduced on the next run (`replay_f36_api2`, same code): attempt 1 returned
+3,210 chars that were not an answer at all — it opened with a transcript of a
+tool call and ended with DSML tool-invoke tags (`read` on `route-client.js`,
+`[m539 assistant] [tool-call read ...] ... </｜｜DSML｜｜ calls>`). The model
+tried to call a read tool during compaction instead of returning the JSON
+object; the prompt says "Return only a JSON object:". Attempt 2 returned
+6,090 chars: 17 relations accepted, 6 done rows, 21 requests folded into
+`Not tracked`, 8,498 completion tokens. The retry is not a parser gap on the
+answer shape; it is the model stepping out of the JSON-only instruction.
+Whether the engine should fall back to rejecting the attempt and keeping the
+history (no compaction) or retry is a separate decision.
+
+Side observation from the same run: the folded `Not tracked` row lists every
+req number, so 21 requests exceed the 200-char per-row clip and the tail
+(`reasons in session log`) is cut to `reasons in se…`. The row still parses
+but the disclosure is clipped; a count-only or range form (req#1..req#21)
+would keep it under the clip.

@@ -488,6 +488,13 @@ async function main() {
         lastModelReasoning = reasoning
       }
       lastModelContent = content
+      // Per-attempt copies: a rejected attempt (not a JSON object) is overwritten
+      // by the retry, and the failure cannot be diagnosed without its raw text.
+      const attemptNo = apiAttempts.length
+      writeFileSync(join(outDir, `model-answer-attempt-${attemptNo}.txt`), content)
+      if (typeof reasoning === 'string' && reasoning.length > 0) {
+        writeFileSync(join(outDir, `model-reasoning-attempt-${attemptNo}.txt`), reasoning)
+      }
       return content
     }
     throw new Error('API retries exhausted')
