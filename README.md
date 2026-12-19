@@ -243,7 +243,7 @@ WSC 已发布到 npm：@gurp-s/dsh-wsc。在已有 DeepSeek Harness 的环境中
 | f36（512K+ 长会话，6 次历史压缩） | 1 | 7,947（5,175） | 8,699 字符 | 13,059 字节（改前 16,262；1.2.5 16,672） |
 | c30d（10 个请求） | 1 | 23,468（21,102） | 5,669 字符 | 7,719 字节 |
 
-同一份 f36 缓存答案离线重放（只换渲染）：检查点 11,018 → 9,287 字符（−15.7%）。c30d 1.2.6 是新一轮模型输出（accepted 21），1.2.5 的两份是缓存答案版（4,168 / 6,032 字符），字节数不作直接对比。DSH 原生 f36 两次为 6,027 / 6,443 字符、8,925 / 7,352 token，输出是散文式摘要，无回查指针、用户原话被转述，且有两处事实错误（称未读过代码——实际已读；测试数 203——最新为 201）。
+同一份 f36 缓存答案离线重放（只换渲染）：检查点 11,018 → 9,287 字符（−15.7%）。c30d 1.2.6 是新一轮模型输出（accepted 21），1.2.5 的两份是缓存答案版（4,168 / 6,032 字符），字节数不作直接对比。DSH 原生 f36 两次为 6,027 / 6,443 字符、8,925 / 7,352 token，输出是散文式摘要，无回查指针、用户原话被转述，且有两处事实错误（称未读过代码——实际已读；测试数 203——最新为 201）。两个会话的压缩前上下文（重建消息、编号转录、journal 快照）、校验与 1.2.6 结果打包在 [f36 / c30d 压缩前上下文包](https://github.com/Gurp-S/dsh-wsc/tree/main/experiments/2026-12-19-session-context)（凭据已替换为等长伪值）。
 
 ## 压缩如何工作
 
@@ -263,7 +263,7 @@ npm test
 - [`lib/`](https://github.com/Gurp-S/dsh-wsc/tree/main/lib) 包含整理历史、生成检查点和回查原文的代码。
 - [`profiles/`](https://github.com/Gurp-S/dsh-wsc/tree/main/profiles) 提供安装配置示例。
 - [`tests/`](https://github.com/Gurp-S/dsh-wsc/tree/main/tests) 包含可离线运行的测试。
-- [`experiments/`](https://github.com/Gurp-S/dsh-wsc/tree/main/experiments) 包含评测脚本、场景和实验记录：[E4 配对评测](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-02-e4/README.md)、[c30d 检查点 A/B](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-16-ab-session-c30d/AB.md)、[c30d 版本对比](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-16-ab-session-c30d/version-comparison.md)、[1.2.5 c30d 检查点](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-16-ab-session-c30d/checkpoint-1.2.5.md)。
+- [`experiments/`](https://github.com/Gurp-S/dsh-wsc/tree/main/experiments) 包含评测脚本、场景和实验记录：[E4 配对评测](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-02-e4/README.md)、[c30d 检查点 A/B](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-16-ab-session-c30d/AB.md)、[c30d 版本对比](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-16-ab-session-c30d/version-comparison.md)、[1.2.5 c30d 检查点](https://github.com/Gurp-S/dsh-wsc/blob/main/experiments/2026-12-16-ab-session-c30d/checkpoint-1.2.5.md)、[f36 / c30d 压缩前上下文包](https://github.com/Gurp-S/dsh-wsc/tree/main/experiments/2026-12-19-session-context)。
 - 发布说明：[1.2.6](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/release-1.2.6.md) · [1.2.3](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/release-1.2.3.md)。
 
 许可证为 [MIT](https://github.com/Gurp-S/dsh-wsc/blob/main/LICENSE)。

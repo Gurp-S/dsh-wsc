@@ -3,6 +3,10 @@
 当前主线评测在 `prod-matrix/`。它用 headless dsh 跑脚本化仓库任务，把每轮的输出
 写成 `out/round-NN.jsonl`，最后汇总到 `summary.csv`。
 
+## 会话上下文包
+
+`2026-12-19-session-context/` 放了 f36 与 c30d 两个长会话的压缩前上下文（`rows.jsonl`、编号 `transcript.txt`、`journal-pre.jsonl` 快照）、还原校验、WSC 配置和 1.2.6 的检查点结果，打包为 `f36-context.zip` / `c30d-context.zip`。凭据与标识已替换为等长伪值（字节长度不变），可本地测试；详见该目录 `README.md`。
+
 ## 需要的目录
 
 ```
