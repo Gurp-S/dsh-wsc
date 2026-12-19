@@ -20,7 +20,7 @@ import {
 import { messageText as projectMessageText, toolResultOf } from './lib/projection.js'
 import { canonicalJson, digest, loadEvidence, loadHistoryIndex, read as readEvidence, recordEvidence, recordHistoryIndex, sessionStore } from './lib/evidence.js'
 import { eventAt, sessionEvents } from './lib/session.js'
-import { readReceiptHistory } from './lib/receipt-history.js'
+import { originalReceiptEvents, readReceiptHistory } from './lib/receipt-history.js'
 import {
   assertCheckpointState, carryCheckpointState, checkpointStateFromSummary, mechanicalCheckpointState,
   preservePriorOpenScope, renderCheckpointState,
@@ -52,7 +52,7 @@ import { requirementBoard, requirementBoardText } from './lib/requirement-board.
 import { buildHead } from './lib/user-history.js'
 import { classifyCommands, renderCommandState } from './lib/command-state.js'
 import { buildWorkingSet } from './lib/workingset.js'
-import { buildWorkingSet as buildWorkingSetV2 } from './lib/workingset-v2.js'
+import { buildReceiptWorkingSet } from './lib/workingset-v2.js'
 import { checkpointBudget } from './lib/checkpoint-budget.js'
 import {
   LedgerJournal, runExtraction, runExtractionOnce, runSinglePass, segmentMessages, numberedSegment,
@@ -1652,14 +1652,21 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     let workingSetBlock = ''
     if (settings.workingset !== undefined) {
       const configured = typeof settings.workingset === 'object' ? settings.workingset : {}
-      const seed = messages
-        .filter((message) => isCheckpointSource(message.source))
-        .map((message) => projectMessageText(message))
-        .filter((text) => text !== '')
-        .join('\n\n')
-      const build = (configured.version ?? 1) >= 2 ? buildWorkingSetV2 : buildWorkingSet
-      const options = { ...configured }
-      const items = build(messages, seed === '' ? options : { ...options, seed })
+      let items
+      if ((configured.version ?? 1) >= 2) {
+        items = buildReceiptWorkingSet(rows, { ...configured,
+          history: () => originalReceiptEvents(sessionEvents(agent.session),
+            (event) => agent.session.deriveEventMessage(event)),
+        })
+      } else {
+        const seed = messages
+          .filter((message) => isCheckpointSource(message.source))
+          .map((message) => projectMessageText(message))
+          .filter((text) => text !== '')
+          .join('\n\n')
+        const options = { ...configured }
+        items = buildWorkingSet(messages, seed === '' ? options : { ...options, seed })
+      }
       if (items.length > 0) workingSetBlock = `## Working set\n${items.join('\n')}`
     }
     // Coverage counts only recorded edits: a request still inside the current,
