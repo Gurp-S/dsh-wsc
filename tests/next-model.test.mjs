@@ -79,3 +79,21 @@ test('next: user messages carry u labels, goal and tool rows do not', () => {
   assert.match(numbered.text, /\[m2 user\] goal round/)
   assert.match(numbered.text, /\[u2 m4 user\] second/)
 })
+
+test('latest must survive validation and take priority at the cap', () => {
+  const old = { user: 1, text: 'old' }
+  for (const text of ['', 'x'.repeat(201), {}]) {
+    assert.deepEqual(modelNextTexts([old, { user: 2, text }], 2), [])
+  }
+  assert.deepEqual(modelNextTexts([old, { user: 2, text: 'now' }], 2, 1), ['now'])
+  const state = { done: [], open: ['test and deploy', 'test'], next: [], unknown: [] }
+  assert.deepEqual(applyModelNext(state, [{ user: 2, text: 'test' }], 2, true).open, ['test and deploy'])
+})
+
+test('parseNext retains the latest valid label across duplicates and truncation', () => {
+  const numbered = { items: [{ user: 1 }, { user: 2 }] }
+  for (const text of ['old', 'new']) {
+    const next = [{ text: 'old', user: 1 }, { text: {}, user: 2 }, { text, user: 2 }]
+    assert.deepEqual(parseNext({ next }, numbered, 1), [{ text, user: 2 }])
+  }
+})

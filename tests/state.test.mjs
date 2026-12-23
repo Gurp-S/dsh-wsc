@@ -454,7 +454,7 @@ test('state: omitted requests fold into one row with a range for consecutive num
   ]
   const rows = notTrackedRows(omitted, 6)
   assert.equal(rows.length, 1)
-  assert.equal(rows[0], 'Not tracked: 6 requests (req#1..req#5, req#9); reasons in session log')
+  assert.equal(rows[0], 'Not tracked: 6 requests (req#1..req#5, req#9)')
 })
 
 test('state: the folded row stays under the 200-character row bound for many requests', () => {
@@ -462,5 +462,5 @@ test('state: the folded row stays under the 200-character row bound for many req
   const rows = notTrackedRows(omitted)
   assert.equal(rows.length, 1)
   assert.ok(rows[0].length <= 200)
-  assert.equal(rows[0], 'Not tracked: 21 requests (req#1..req#21); reasons in session log')
+  assert.equal(rows[0], 'Not tracked: 21 requests (req#1..req#21)')
 })

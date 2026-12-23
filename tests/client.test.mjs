@@ -99,3 +99,10 @@ test('engine: inject inherits every host service the parent declares', () => {
   // loadable and follows future host additions automatically.
   assert.match(source, /static inject = \[\.\.\.BasicCompactionEngine\.inject, 'tools', 'wscConfig'\]/)
 })
+
+test('engine: recent changes and checks share the configured receipt numbering', () => {
+  const source = readFileSync(new URL('../engine.js', import.meta.url), 'utf8')
+  assert.match(source, /const receipts = recentReceipts\(receiptRows\)/)
+  assert.match(source, /recentChanges\(receiptRows\)/)
+  assert.doesNotMatch(source, /recentChanges\(mechanical\)/)
+})

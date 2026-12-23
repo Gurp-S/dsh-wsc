@@ -89,6 +89,26 @@ test('nosig: cite mode accepts provenance without an anchor match', () => {
   assert.equal(verified.entries.length, 1)
 })
 
+test('nosig: relocating a literal does not grant a tool evidence address', () => {
+  const segment = { items: [
+    { index: 1, role: 'tool', seq: 11, text: 'README mentions engine.js' },
+    { index: 2, role: 'user', seq: 12, text: 'status?' },
+    { index: 3, role: 'tool', seq: 13, text: 'engine.js has the inject patch' },
+  ] }
+  for (const cites of [[], [2], [99]]) {
+    const result = verifyExtraction({
+      entries: [{ text: 'engine.js has the inject patch', cites }],
+    }, segment, { mode: 'literal' })
+    assert.equal(result.recovered, 1)
+    assert.deepEqual(result.entries[0].cites, [1, 3])
+    assert.equal(result.entries[0].sourceSeq, undefined)
+  }
+  const direct = verifyExtraction({
+    entries: [{ text: 'engine.js has the inject patch', cites: [3] }],
+  }, segment, { mode: 'literal' })
+  assert.equal(direct.entries[0].sourceSeq, 13)
+})
+
 test('nosig: an uncited tool output is not guessed as the evidence address', () => {
   const tool = {
     role: 'user',
@@ -114,6 +134,25 @@ test('nosig: quote mode requires the exact supporting text', () => {
   const bad = { entries: [{ kind: 'decision', text: 'rename to FEATURE_X', cites: [1], quote: 'FEATURE_Y' }] }
   assert.equal(verifyExtraction(good, segment, { mode: 'quote' }).entries.length, 1)
   assert.equal(verifyExtraction(bad, segment, { mode: 'quote' }).entries.length, 0)
+})
+
+test('nosig: a changed revision cannot borrow the previous evidence address', () => {
+  for (const [text, sourceSeq, expected] of [
+    ['value is new', undefined, undefined],
+    ['value is new', 22, 22],
+    ['value is old', undefined, 11],
+  ]) {
+    const ledger = new Map()
+    applyExtraction(ledger, { entries: [{ text: 'value is old', cites: [1], sourceSeq: 11 }], revise: [], rejected: [] },
+      { prefix: 's1', order: 0 })
+    const old = activeEntries(ledger)[0]
+    const change = { ref: old.id + '@1', text, cites: [2], sourceSeq }
+    applyExtraction(ledger, { entries: [], revise: [change], rejected: [] }, { prefix: 's2', order: 1 })
+    const current = activeEntries(ledger)[0]
+    assert.equal(current.rev, 2)
+    assert.equal(current.sourceSeq, expected)
+    assert.equal(old.sourceSeq, 11)
+  }
 })
 
 test('nosig: a revision supersedes the current ref and an unknown ref is rejected', () => {
@@ -781,5 +820,45 @@ test('nosig: a permanent single-pass failure is not retried', async () => {
     assert.equal(result.retryable, false)
   } finally {
     rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('single pass adds distinct current IDs across calls and journal reloads', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wsc-single-id-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'ledger.jsonl')
+  let journal = new LedgerJournal(file)
+  const seen = new Set()
+  for (const text of ['first fact', 'second fact', 'third fact']) {
+    if (seen.size === 2) journal = new LedgerJournal(file).load()
+    const result = await runSinglePass([message('assistant', text)], journal, {
+      controlCount: 1,
+      callModel: async () => JSON.stringify({
+        relations: [{ text, cites: [1], key: 'test#fact' }],
+        done: [{ req: 1, fact: text, check: 0 }],
+      }),
+    })
+    assert.equal(result.accepted, 1)
+    const current = journal.entries().filter(entry => !seen.has(entry.id))
+    assert.deepEqual(current.map(entry => entry.text), [text])
+    seen.add(current[0].id)
+  }
+  assert.deepEqual(new LedgerJournal(file).load().entries().map(entry => entry.text),
+    ['first fact', 'second fact', 'third fact'])
+})
+
+test('single pass counts each rejected relation once and reports repaired citations', async () => {
+  for (const mixed of [false, true]) {
+    const input = [message('assistant', 'See report.js')]
+    const relations = [{ text: 'missing.js', cites: [1] }]
+    if (mixed) relations.push({ text: 'report.js', cites: [3] })
+    const result = await runSinglePass(input, new LedgerJournal(), {
+      mode: 'literal', controlCount: 1,
+      callModel: async () => JSON.stringify({ relations, done: [{ req: 1, fact: 'read' }] }),
+    })
+    assert.equal(result.accepted, Number(mixed))
+    assert.equal(result.rejected, 1)
+    assert.equal(Object.values(result.reasons).reduce((a, b) => a + b, 0), 1)
+    assert.equal(result.recovered, Number(mixed))
   }
 })

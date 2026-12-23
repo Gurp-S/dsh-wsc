@@ -5,6 +5,18 @@ import { scopeLedger } from '../lib/ledger-scope.js'
 
 const entry = (kind, text, seq) => ({ kind, text, seq })
 
+test('ledger scope: mixed-case PRs, paths and Chinese terms retain the same order', () => {
+  const ledger = [
+    entry('fact', 'pr-310 was merged', 4),
+    entry('fact', 'src/Config.js changed', 2),
+    entry('fact', '附件上传已完成', 3),
+    entry('fact', 'unrelated.js', 1),
+  ]
+  const result = scopeLedger(ledger, { controls: ['PR-310', 'SRC/Config.js 附件上传'], scopeSeq: 8 })
+  assert.deepEqual(result.active.map(x => x.seq), [2, 3, 4])
+  assert.deepEqual(result.archived, [ledger[3]])
+})
+
 test('ledger scope: unrelated older facts are archived, constraints stay', () => {
   const ledger = [
     entry('constraint', 'keep the API field names', 1),

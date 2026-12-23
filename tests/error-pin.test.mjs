@@ -88,3 +88,12 @@ test('path helpers: siblings outside the workspace are not sources', () => {
   assert.equal(isOutsideWorkspace('src/report.js'), false)
   assert.equal(isOutsideWorkspace(spill), true)
 })
+
+test('a successful rerun is not headed unresolved', () => {
+  const call = id => ({ message: { role: 'assistant', content: [
+    { type: 'tool-call', id, name: 'shell', arguments: '{"command":"node --test"}' },
+  ] } })
+  const pin = errorPinOf([call('c1'), resultRow(1, 'Error: bad', true), call('c2'), resultRow(2, 'ok')])
+  assert.match(pin, /^## Recovered command/)
+  assert.match(pin, /recovered at #2/)
+})

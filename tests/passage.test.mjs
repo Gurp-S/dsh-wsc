@@ -446,3 +446,13 @@ test('passage: a stale anchor-missing marker never reaches the reader', () => {
   assert.doesNotMatch(text, /anchor missing/i)
   assert.match(text, /MAX_RETRIES=5\./)
 })
+
+test('budget retains longest fitting evidence prefix without mutating input', () => {
+  const index = Object.freeze(Array.from({ length: 19 }, (_, seq) =>
+    ({ key: 'E' + seq, label: '证据'.repeat(seq + 1), seq, text: 'ok' })))
+  for (let i = 1; i < index.length; i++) {
+    const expected = renderPassage({ index: index.slice(0, i), budget: 99999 })
+    assert.equal(renderPassage({ index, budget: Buffer.byteLength(expected) }), expected)
+  }
+  assert.match(renderPassage({ index, budget: 1 }), /Evidence index omitted/)
+})

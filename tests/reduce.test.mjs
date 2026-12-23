@@ -105,3 +105,19 @@ test('reduce: omitted wording is not reclassified as done', () => {
   assert.equal(parsed.done.length, 0)
   assert.deepEqual(parsed.omitted, ['req#1 (answered in place)'])
 })
+
+test('state accepts exact user labels and rejects non-user and out-of-range references', () => {
+  const invalid = ['u0', 'u03', 'm3', '3', 'u3?', 'u5', ' u3', 'u3.0', 'u3\n', true, null]
+  const state = parseReduce(JSON.stringify({
+    done: [{ req: 'u1', fact: 'fixed' }, { req: 1, fact: 'duplicate' },
+      ...invalid.map(req => ({ req, fact: 'invalid' }))],
+    open: [{ req: 'u2', fact: 'remaining' }],
+    omitted: [{ req: 'u3', why: 'folded' }],
+    intent: { req: 'u2', goal: 'finish' }, headline: 'updated', headline_req: 'u1',
+  }), { controlCount: 4 })
+  assert.deepEqual(state.done, ['req#1; fixed'])
+  assert.deepEqual(state.open, ['req#2; remaining'])
+  assert.deepEqual(state.omitted, ['req#3 (folded)'])
+  assert.equal(state.intent.req, 2)
+  assert.equal(state.intent.headlineReq, 1)
+})

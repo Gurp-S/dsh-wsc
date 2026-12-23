@@ -1,3 +1,12 @@
+import { prepareToolDictionary } from './lib/writer-tool-dictionary.js'
+import {writerTextBlocks,admitStaticRulesFirst} from './lib/writer-prefix.js'
+import {prepareWriterCombo} from './lib/writer-combo-proof.js'
+import { selectControlPresentation } from './lib/control-presentation-gate.js'
+import { renderHostExecution } from './lib/host-execution.js'
+import { prepareActionAuthorization } from './lib/action-epoch-v2.js'
+import {resolveNosigRegion} from './lib/nosig-region-scope.js'
+import { LifecycleContractError } from './lib/lifecycle-contract.js'
+import { collectNosigControlEntries, validateControlHistory } from './lib/control-identity.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
@@ -17,10 +26,11 @@ import {
   parseSelection,
   parseSelectionRanges,
 } from './lib/selection.js'
-import { messageText as projectMessageText, toolResultOf } from './lib/projection.js'
+import { messageText as projectMessageText, toolResultOf, toolResultSearch } from './lib/projection.js'
+import { compactHistoryPage } from './lib/history-page-view.js'
 import { canonicalJson, digest, loadEvidence, loadHistoryIndex, read as readEvidence, recordEvidence, recordHistoryIndex, sessionStore } from './lib/evidence.js'
-import { eventAt, sessionEvents } from './lib/session.js'
-import { readReceiptHistory } from './lib/receipt-history.js'
+import { eventAt, sessionEvents, historyQueryEvents, validateHistoryQueryOrder, validateHistoryQueryFilters, withinHistoryQueryBounds } from './lib/session.js'
+import { originalReceiptEvents, readReceiptHistoryFromSession } from './lib/receipt-history.js'
 import {
   assertCheckpointState, carryCheckpointState, checkpointStateFromSummary, mechanicalCheckpointState,
   preservePriorOpenScope, renderCheckpointState,
@@ -52,7 +62,7 @@ import { requirementBoard, requirementBoardText } from './lib/requirement-board.
 import { buildHead } from './lib/user-history.js'
 import { classifyCommands, renderCommandState } from './lib/command-state.js'
 import { buildWorkingSet } from './lib/workingset.js'
-import { buildWorkingSet as buildWorkingSetV2 } from './lib/workingset-v2.js'
+import { buildReceiptWorkingSet } from './lib/workingset-v2.js'
 import { checkpointBudget } from './lib/checkpoint-budget.js'
 import {
   LedgerJournal, runExtraction, runExtractionOnce, runSinglePass, segmentMessages, numberedSegment,
@@ -203,85 +213,6 @@ const openRequestIds = (state) => {
 }
 
 /**
- * Control messages quoted verbatim, in region order.
- *
- * The reference accumulates control text across compactions; DSH recovers it
- * through the continuity walk, which replays the shadowed sources of prior
- * checkpoints. A region that still holds its prompts is read directly.
- */
-const carriedControlLines = (block) => {
-  if (typeof block !== 'string' || block === '') return []
-  const texts = []
-  let current = null
-  for (const line of block.split('\n').slice(1)) {
-    if (line.startsWith('- ')) {
-      if (current !== null) texts.push(current.trim())
-      current = line.slice(2)
-    } else if (current !== null && line.startsWith('  ')) {
-      current += `\n${line.slice(2)}`
-    }
-  }
-  if (current !== null) texts.push(current.trim())
-  return texts.filter((text) => text !== '')
-}
-const controlEntries = (rows, continuity, journal) => {
-  // The reference accumulates every control message across compactions. The
-  // journal keeps them; the continuity block is a second recovery path when a
-  // journal is unavailable. The seq lets a deterministic command status compare
-  // a request with the edits that came after it.
-  //
-  // Identity: a region message owns its `seq`, so two requests that happen to
-  // read the same are still two requests and each keeps its own ordinal. Only
-  // historical/continuity controls (no seq) dedupe by text, so a request an
-  // earlier compaction already accumulated is not renumbered.
-  const entries = []
-  const byText = new Map()
-  const bySeq = new Map()
-  const push = (text, seq) => {
-    const value = String(text ?? '').trim()
-    if (value === '') return
-    const address = Number.isInteger(seq) ? seq : null
-    if (address !== null) {
-      if (bySeq.has(address)) return
-      const historical = byText.get(value)
-      if (historical !== undefined && historical.seq === null) {
-        // Same wording the journal already carries, now with an address: give
-        // the historical entry its seq instead of numbering it twice.
-        historical.seq = address
-        bySeq.set(address, historical)
-        return
-      }
-      const entry = { text: value, seq: address }
-      bySeq.set(address, entry)
-      entries.push(entry)
-      return
-    }
-    if (byText.has(value)) return
-    const entry = { text: value, seq: null }
-    byText.set(value, entry)
-    entries.push(entry)
-  }
-  for (const text of journal?.controls ?? []) push(text, journal?.controlSeqs?.get(text))
-  for (const text of carriedControlLines(continuity?.control)) push(text, null)
-  for (const row of rows) {
-    if (row.message?.role !== 'user') continue
-    const source = row.message.source?.kind
-    if (source === 'goal') {
-      // The goal objective is the authorized task scope; the repeated round
-      // line is progress, not a requirement.
-      const objective = goalObjective(projectMessageText(row.message))
-      if (objective !== '') push(objective, row.seq)
-      continue
-    }
-    if (source !== 'user') continue
-    if (toolResultOf(row.message) !== undefined) continue
-    push(projectMessageText(row.message), row.seq)
-  }
-  for (const entry of entries) journal?.addControl(entry.text, entry.seq)
-  return entries
-}
-
-/**
  * Ledger source rows: one per session event, with every tool call it carried.
  *
  * The seq is the durable address, so expiry compares seqs and never a wall
@@ -374,11 +305,13 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     super(ctx, { ...config, auto: false })
     this.pending = new WeakSet()
     this.manual = new WeakSet()
+    this.manualLegacyBlocked = new WeakSet()
     this.notified = new WeakSet()
     this.thresholdWarned = new WeakSet()
     this.cooldown = new Cooldown()
     this.toolAgents = new WeakSet()
     this.denoiseState = new Map()
+    this.writerToolDictionaries = new WeakMap()
     // Retrieval calls since this session's last compaction or last write. It
     // prices the closure nudge: the note is appended only after the model has
     // searched enough that another search is more likely a loop than an answer.
@@ -570,6 +503,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
                 selection: telemetry.selection ?? null,
                 payload: telemetry.payload ?? null,
                 timing: telemetry.timing ?? null,
+                ...(telemetry.timing?.boundaryAlignment ? {committedBoundaryEnd:data.shadowedSeqs?.at(-1)??null}:{}),
                 nosig: telemetry.nosig ?? null,
                 extraction: telemetry.nosig?.usage ?? null,
               }),
@@ -877,28 +811,34 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       this.retrievals.set(sessionId, count)
       return count >= NUDGE_AFTER ? `\n\n${nudgeText(count)}` : ''
     }
-    const readEvidenceSuffix = (session, seq, args) => {
+    const readEvidencePage = (session, seq, args, explicitPage = false) => {
       let result
       try {
         const index = loadEvidence(resolveHome(), session.id)
         const { store, access } = sessionStore(session, index, fullText)
         result = readEvidence(store, access, seq, { offset: args?.offset, limit: args?.limit })
-      } catch {
-        return ''
+      } catch (error) {
+        // Ordinary history lookups retain the preview fallback. A caller
+        // explicitly asking for an exact byte range must receive an error.
+        if (explicitPage) throw error
+        return null
       }
       const body = String(result.content ?? '')
       const bounds = result.complete
         ? ''
         : `\n[bytes ${result.offset}-${result.offset + result.length} of ${result.total_bytes}]`
-      return `\n${body}${bounds}` +
-        `\n[read_sha256=${result.read_sha256}; object_sha256=${result.object_sha256}]`
+      const end = result.offset + result.length
+      const adjusted = explicitPage && args.limit !== undefined && result.length < args.limit && end < result.total_bytes
+        ? `\n[next_offset=${end} (UTF-8 boundary)]` : ''
+      return {result, text: `\n${body}${bounds}${adjusted}` +
+        `\n[read_sha256=${result.read_sha256}; object_sha256=${result.object_sha256}]`}
     }
 
     agent.ctx.tools.register({
       name: 'read_history',
       description:
         'Read earlier conversation events that were compacted away. Use seq to read one event by sequence number, ' +
-        'or query to find literal text across the session history. Read-only. ' +
+        'or query to find literal text across the session history. Optional order=latest returns newest literal matches first; omit for existing order. Read-only. ' +
         'The session log is the authoritative record of past user instructions and tool outputs: when it conflicts ' +
         'with the current workspace, report the conflict instead of assuming the workspace is correct. ' +
         'When seq addresses a shadowed observation, the read also returns its canonical bytes and integrity hashes; ' +
@@ -910,6 +850,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         properties: {
           seq: { type: 'integer', description: 'Exact event sequence number to read.' },
           query: { type: 'string', description: 'Literal text to find in earlier events.' },
+          order: { type: 'string', enum: ['latest'], description: 'Optional query ordering: newest matching event first. Omit for the existing order.' },
+          scope: { type: 'string', enum: ['tool'], description: 'Optional literal query restricted to original tool-result bodies (including errors). Omit for the existing scope.' },
+          beforeSeq: { type: 'integer', description: 'Optional exclusive upper event sequence bound for query paging.' },
+          afterSeq: { type: 'integer', description: 'Optional exclusive lower event sequence bound for query paging.' },
           offset: { type: 'integer', description: 'Byte offset of the first byte to return for a shadowed observation.' },
           limit: { type: 'integer', description: 'Maximum number of bytes to return for a shadowed observation.' },
           ...(receiptHistory ? {
@@ -930,11 +874,22 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       execute: async (args, exec) => {
         if (exec.agent === undefined) throw new Error('read_history requires an agent Session')
         const session = exec.agent.session
+        const explicitPage = args?.offset !== undefined || args?.limit !== undefined
+        if (explicitPage) {
+          if (!Number.isSafeInteger(args.seq) || args.seq < 0 ||
+              (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0)) ||
+              (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1)) ||
+              Object.keys(args).some(key => !['seq', 'offset', 'limit'].includes(key))) {
+            throw new Error('read_history: byte page requires exact seq, nonnegative offset and positive limit (when supplied)')
+          }
+        }
 
         const note = () => closureNote(session.id)
+        const order = validateHistoryQueryOrder(args)
+        const queryFilters = validateHistoryQueryFilters(args)
         if (receiptHistory && args?.receipt_seq !== undefined) {
           if (args.seq !== undefined || args.query !== undefined) throw new Error('read_history: ambiguous event address')
-          const receipt = readReceiptHistory(session, args.receipt_seq, { query: args.receipt_query })
+          const receipt = await readReceiptHistoryFromSession(session, args.receipt_seq, { query: args.receipt_query })
           return { ...receipt, text: String(receipt?.text ?? '') + note() }
         }
         if (args?.receipt_query !== undefined) throw new Error('read_history: receipt_query requires receipt_seq')
@@ -962,8 +917,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           // A shadowed observation keeps canonical bytes that the event text
           // only summarizes; hand them over in the same call so the reader does
           // not have to guess which tool holds the exact bytes.
-          const evidence = readEvidenceSuffix(session, seq, args)
-          return { text: clip(text, 6000) + suffix + evidence + note(), matches: 1 }
+          const evidence = readEvidencePage(session, seq, args, explicitPage)
+          const ordinary = clip(text, 6000) + suffix + (evidence?.text ?? '')
+          const compact = explicitPage && args.offset !== undefined && args.limit !== undefined && evidence !== null &&
+            this.ctx.get('wscConfig')?.value?.historyCompactPages === true
+            ? compactHistoryPage({ordinary, evidence, message, seq, adjacentSuffix: suffix}) : ordinary
+          return { text: compact + note(), matches: 1 }
         }
 
         const query = typeof args?.query === 'string' ? args.query.trim() : ''
@@ -972,18 +931,24 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         const lower = query.toLowerCase()
         const matches = []
         let found = 0
-        const historyIndex = loadHistoryIndex(resolveHome(), session.id)
-        for (const event of sessionEvents(session)) {
-          const indexed = historyIndex.get(event.seq)
+        // The existing index has a different projection and cannot exclude tool-only hits.
+        const historyIndex = queryFilters.scope === 'tool' ? null : loadHistoryIndex(resolveHome(), session.id)
+        for (const event of historyQueryEvents(sessionEvents(session), order)) {
+          if (!withinHistoryQueryBounds(event.seq, queryFilters)) continue
+          if (queryFilters.scope === 'tool' && !['tool/result','user/message'].includes(event.type)) continue
+          const indexed = historyIndex?.get(event.seq)
           if (indexed !== undefined && !indexed.includes(lower)) continue
           const message = session.deriveEventMessage(event)
           if (message === null || message === undefined) continue
-          const text = projectMessageText(message)
+          const result = queryFilters.scope === 'tool' ? toolResultSearch(message) : null
+          if (queryFilters.scope === 'tool' && result === null) continue
+          const text = result === null ? projectMessageText(message) : result.text
           const at = text.toLowerCase().indexOf(lower)
           if (at === -1) continue
           const start = Math.max(0, at - 80)
-          const adjacent = adjacentResult(event.seq)
-          matches.push(`#${event.seq} ${message.role}: ${clip(text.slice(start, at + query.length + 120), 260)}` +
+          const adjacent = queryFilters.scope === 'tool' ? null : adjacentResult(event.seq)
+          const label = result === null ? message.role : result.error ? 'tool-result (error)' : 'tool-result'
+          matches.push(`#${event.seq} ${label}: ${clip(text.slice(start, at + query.length + 120), 260)}` +
             (adjacent === null ? '' : `\n  ↳ tool result #${adjacent.seq}: ${adjacent.text}`))
           found += 1
           if (found >= 8) break
@@ -1018,7 +983,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     if (settings.mode !== 'active' && !manual) return super.summarize(input, agent, signal)
 
     if (settings.strategy === 'nosig') {
-      const checkpoint = await this.#summarizeNosig(input, agent, signal, settings)
+      const known = selectedRange.getStore()
+      if (known && known.agent !== agent) throw new Error('wsc nosig region scope: cross-agent range; compaction declined')
+      const region = resolveNosigRegion(agent.session, input.messages, { known, manual })
+      const invoke = () => this.#summarizeNosig(input, agent, signal, settings, region)
+      const checkpoint = known ? await invoke() : await selectedRange.run(
+        { agent, start: region.start, end: region.end }, invoke)
       assertCheckpointState(checkpoint)
       this.#recordReady(checkpoint, agent)
       return checkpoint
@@ -1079,20 +1049,15 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
    * segment never blocks compaction: it is listed under Extraction gaps, and
    * the base checkpoint still publishes.
    */
-  async #summarizeNosig(input, agent, signal, settings) {
+  async #summarizeNosig(input, agent, signal, settings, region) {
     const isCheckpointSource = source =>
       source !== undefined && source !== null && isCompactCheckpointSource(source)
-    const continuity = settings.continuityReceipts
-      ? prepareContinuity(input, agent.session, isCheckpointSource,
-        { includeControlledReads: settings.stateSelectionContext === true })
-      : undefined
     const store = selectedRange.getStore()
-    const rows = store !== undefined && Number.isInteger(store.start) && Number.isInteger(store.end)
-      ? regionRows(agent.session, store.start, store.end)
-      : []
-    if (rows.length === 0) {
-      return this.#summarizeDeterministic(input, agent, settings, isCheckpointSource, continuity)
-    }
+    if (!store || store.start !== region.start || store.end !== region.end || region.rows.length === 0) throw new Error('wsc nosig region scope: verified span unavailable; compaction declined')
+    const rows = region.rows
+    const lifecycleMode = settings.nosigLifecycleActions === true
+    const authorizationMode = settings.nosigAuthorizationSources === true
+    if (authorizationMode && !lifecycleMode) throw new LifecycleContractError('authorization sources require lifecycle')
 
     const messages = input.messages.filter((message) => message.role !== 'system')
     const { sourceBytes, budget } = checkpointBudget(messages, { payload: settings.payload })
@@ -1104,6 +1069,29 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const journal = new LedgerJournal(
       join(home, 'wsc', 'nosig', `${safeSessionId(agent.session.id)}.jsonl`),
     ).load()
+    // Do not reuse ordinal-only checkpoint state with a pre-v2 journal. The
+    // optional continuity block has no addresses and cannot recover lost IDs.
+    const originalEvents = sessionEvents(agent.session)
+    const hasPriorCheckpoint = messages.some((message) => isCheckpointSource(message.source)) ||
+      originalEvents.some((event) => event?.type === 'compaction/summary' &&
+        Number.isInteger(event.seq) && event.seq <= store.end)
+    try {
+      journal.beginControlIdentity(agent.session.id, { hasPriorCheckpoint })
+    } catch (error) {
+      // Native manual compaction may replace the precise thrown reason with
+      // "could not produce a smaller summary". Preserve a narrow static
+      // migration hint on that path only; never bypass the identity guard.
+      if (this.manual.has(agent.session) && [
+        'wsc control identity: legacy checkpoint/journal requires verified rebuild; compaction declined',
+        'wsc control identity: unaddressed legacy control; compaction declined',
+      ].includes(error?.message)) this.manualLegacyBlocked.add(agent.session)
+      throw error
+    }
+    validateControlHistory(originalEvents, (event) => agent.session.deriveEventMessage(event),
+      journal.controlRows, { hasPriorCheckpoint, throughSeq: store.end })
+    if (journal.controlRows.some((entry) => Number.isInteger(entry.seq) && entry.seq > store.end)) {
+      throw new Error('wsc control identity: journal contains future controls after selected range; compaction declined')
+    }
     // Path classification belongs to the session's workspace. A one-shot runner
     // started from another directory used to classify every absolute path as
     // foreign and empty the index.
@@ -1115,48 +1103,65 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // The previous counter numbered every user-role message, including compact
     // checkpoints and injected runtime context, so the labels ran to 37 while
     // the state had 17 controls and no declaration could ever match.
-    const controlEntriesNow = controlEntries(rows, continuity, journal)
-    // Two indices: by text (historical entries have no seq) and by seq (region
-    // requests carry their own address). The seq index is authoritative — two
-    // requests that read the same must map to two ordinals, which a text-only
-    // map cannot express.
-    const controlIndexByText = new Map()
-    const controlIndexBySeq = new Map()
-    controlEntriesNow.forEach((entry, index) => {
-      if (!controlIndexByText.has(entry.text)) controlIndexByText.set(entry.text, index + 1)
-      if (Number.isInteger(entry.seq)) controlIndexBySeq.set(entry.seq, index + 1)
-    })
-    // Address the shadowed bytes a relation was read from, so the checkpoint
-    // can say "read_evidence #2378" instead of "anchor missing". Rows come from
-    // the event store; when the payload is the same sequence, position is the
-    // address; otherwise the projected text is the join key.
-    const seqByMessage = new Map()
-    const seqByText = new Map()
-    if (rows.length === messages.length) {
-      // Position is the address; the full-text key map would only duplicate
-      // the region in memory for a lookup that never happens.
-      messages.forEach((message, index) => seqByMessage.set(message, rows[index].seq))
-    } else {
-      for (const row of rows) {
-        const text = projectMessageText(row.message).trim()
-        if (!seqByText.has(text)) seqByText.set(text, row.seq)
+    const controlEntriesNow = collectNosigControlEntries(rows, journal)
+    let authorizationContext, authorizeNext
+    if (authorizationMode) {
+      const events = [...sessionEvents(agent.session)], nodes = [...agent.session.surface.nodes]
+      const idx = nodes.indexOf(region.end), nextRetained = nodes[idx+1]
+      if (!Number.isSafeInteger(region.watermark) || events.at(-1)?.seq !== region.watermark || idx < 0 ||
+          !Number.isSafeInteger(nextRetained) || nextRetained <= region.end || region.rows.some(r => r.seq > region.end)) {
+        throw new LifecycleContractError('authorization frozen ordered scope unsupported')
       }
+      const boundary = { end: region.end, watermark: region.watermark, nextRetained }
+      const deriveEventMessage = e => agent.session.deriveEventMessage(e)
+      const controlRows = controlEntriesNow.map(({seq,text}) => ({seq,text}))
+      const proof = prepareActionAuthorization({events,deriveEventMessage,boundary,controlRows})
+      const bySeq = new Map(events.map(e => [e.seq,e]))
+      const rows = controlRows.map((row, index) => {
+        const e = bySeq.get(row.seq), m = e && deriveEventMessage(e)
+        if (m?.role !== 'user' || !['user','goal'].includes(m.source?.kind) || toolResultOf(m) !== undefined)
+          throw new LifecycleContractError('authorization source unavailable')
+        if (m.source.kind === 'user' && !proof.sources[index])
+          throw new LifecycleContractError('authorization turn envelope unavailable')
+        return 'u'+(index+1)+' @seq'+row.seq+' '+m.source.kind+(m.source.kind==='user'?' turn='+proof.sources[index].turn:'')+': '+JSON.stringify(row.text)
+      })
+      authorizationContext = {hostBlock:renderHostExecution(proof.facts.rows), controlBlock:rows.join('\n')}
+      authorizeNext = proof.audit
     }
-    const seqOf = (message) =>
-      seqByMessage.get(message) ?? seqByText.get(projectMessageText(message).trim())
+
+    // The durable control table includes goal rounds; only genuine user
+    // events own human request lifecycle rows. Source kind, not text, decides
+    // identity. Prior entries already passed the original-event guard above.
+    const lifecycleHumanIds = () => {
+      const currentBySeq = new Map(rows.map(row => [row.seq, row.message]))
+      const humanRequestIds = []
+      for (const [index, entry] of controlEntriesNow.entries()) {
+        const event = currentBySeq.has(entry.seq) ? undefined : eventAt(agent.session, entry.seq)
+        const message = currentBySeq.get(entry.seq) ?? (event === undefined ? undefined : agent.session.deriveEventMessage(event))
+        if (message?.role !== 'user' || !['user', 'goal'].includes(message.source?.kind) || toolResultOf(message) !== undefined) {
+          throw new LifecycleContractError('human request identity source unavailable')
+        }
+        if (message.source.kind === 'user') humanRequestIds.push(index + 1)
+      }
+      return humanRequestIds
+    }
+    // The exact input-message to original event address mapping was proved against the ordered surface.
+    const controlIndexBySeq = new Map(controlEntriesNow.map((entry, index) => [entry.seq, index + 1]))
+    const isUserControl = (message) => message?.role === 'user' &&
+      message.source?.kind === 'user' && toolResultOf(message) === undefined &&
+      projectMessageText(message).trim() !== ''
+    const exactSeqOf = (message) => region.seqByInput.get(message)
+    const seqOf = exactSeqOf
     const userNumbers = new Map()
     let latestControlNo = 0
     for (const message of messages) {
-      if (message.role !== 'user' || message.source?.kind === 'goal') continue
-      if (toolResultOf(message) !== undefined) continue
-      const seq = seqOf(message)
-      const label = projectMessageText(message).trim()
-      const number = Number.isInteger(seq) && controlIndexBySeq.has(seq)
-        ? controlIndexBySeq.get(seq)
-        : controlIndexByText.get(label)
-      // An injected user-role message is not a request; leaving it unlabelled
-      // keeps the ordinals dense and aligned with the control list.
-      if (number === undefined) continue
+      if (!isUserControl(message)) continue
+      const seq = exactSeqOf(message)
+      const number = Number.isSafeInteger(seq) ? controlIndexBySeq.get(seq) : undefined
+      const bound = number === undefined ? undefined : controlEntriesNow[number - 1]
+      if (bound === undefined || bound.text !== projectMessageText(message).trim()) {
+        throw new Error('wsc control identity: no trustworthy request address; compaction declined')
+      }
       userNumbers.set(message, number)
       latestControlNo = Math.max(latestControlNo, number)
     }
@@ -1186,12 +1191,14 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // produced inside the provider branch and consumed by the state assembly.
     let reduceResult = null
     if (journal.storage.readFailed) {
+      if (settings.nosigMultiSourceRefs === true) throw new Error('wsc multi-source: prior journal unavailable; compaction declined')
       // The prior ledger could not be read; carry on with this region only and
       // say so, since the checkpoint no longer reflects earlier rounds.
       gaps.push(`journal: prior ledger unavailable (${journal.storage.error.slice(0, 120)}); `
         + 'checkpoint published from this region only')
     }
     if (typeof provider !== 'string' || typeof model !== 'string' || provider === '' || model === '') {
+      if (lifecycleMode) throw new LifecycleContractError('provider/model unavailable')
       gaps.push('no provider/model for ledger extraction; base checkpoint published')
     } else {
       // The Python reference extracts the whole region in one request. The
@@ -1206,6 +1213,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         : NOSIG_SINGLE_MAX_BYTES
       const singleBytes = byteLength(numberedSegment(messages).text)
       const singlePass = settings.nosigSinglePass !== false && singleBytes <= singleLimit
+      if (lifecycleMode && !singlePass) throw new LifecycleContractError('experimental lifecycle requires single-pass region')
       // Recorded on telemetry rather than printed: whether the pass ran in one
       // call or fell back is a cost fact worth keeping with the compaction.
       telemetry.single = {
@@ -1312,10 +1320,19 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       // region the window cannot hold, or for an answer that produced nothing.
       const dispatch = async (options) => {
         if (singlePass) {
+          const humanRequestIds = lifecycleMode ? lifecycleHumanIds() : undefined
           const attempt = (correction) => runSinglePass(messages, journal, {
             ...options,
             correction,
             controlCount: controlEntriesNow.length,
+            strictLifecycle: lifecycleMode,
+            strictAuthorization: authorizationMode,
+            authorizationContext,
+            authorizeNext,
+            requestIds: humanRequestIds,
+            doneArchive: settings.nosigWriterDoneArchive === true && authorizationMode && humanRequestIds.length > settings.stateRows
+              ? { sourceByReq: new Map(humanRequestIds.map(req => [req, controlEntriesNow[req - 1].seq])) } : undefined,
+            omitUnusedWriterFields: settings.nosigWriterConsumerContract === true && authorizationMode && settings.passageHead === false,
             relationsCap: settings.nosigSingleRelations,
             singleMaxTokens: settings.nosigSingleMaxTokens,
             evidence: settings.nosigSingleEvidence !== false,
@@ -1323,6 +1340,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           })
           const sawToolCall = (result) => result.gaps?.some((gap) => gap.includes('tool-call transcript')) === true
           let single = await attempt()
+          if (lifecycleMode && !(single.usable > 0 && single.single)) {
+            throw new LifecycleContractError('single response unusable; no legacy fallback')
+          }
           let toolCallShape = sawToolCall(single)
           // runSinglePass retries transport failures in place but returns at
           // once when the answer is not a JSON object. At 512K-1M tokens that
@@ -1341,6 +1361,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             }
           }
           if (single.usable > 0 && single.single) {
+            if(single.consumerContract)telemetry.single.consumerContract=single.consumerContract
             reduceResult = single.single
             return single
           }
@@ -1363,6 +1384,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       }
       extraction = await dispatch({
         mode: settings.nosigVerification,
+        preserveMultiSources: settings.nosigMultiSourceRefs === true,
         labelOf: (message) => userNumbers.get(message),
         seqOf,
         entries: settings.nosigEntryCap,
@@ -1392,12 +1414,65 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
             failedCalls: extractionUsage.failed,
           })
         },
-        callModel: async (numbered, prior, instruction, budget) => callLedger([
-          { type: 'text', text: numbered.text },
-          { type: 'text', text: prior },
-          { type: 'text', text: instruction },
-        ], budget, settings.nosigMapReasoningEffort),
+        callModel: async (numbered, prior, instruction, budget) => {
+          let blocks = writerTextBlocks(numbered, prior, instruction, {
+            strictAuthorization: authorizationMode, singlePass,
+            stablePrefix: settings.nosigWriterStablePrefix === true,
+          })
+          if (settings.nosigWriterStaticRulesFirst === true && settings.nosigWriterToolDictionary !== true && settings.nosigWriterStablePrefix !== true && authorizationMode && singlePass) {
+            let used = false
+            try {
+              const candidate = writerTextBlocks(numbered, prior, instruction, { strictAuthorization: true, singlePass: true, staticRulesFirst: true })
+              const info = await this.ctx.llm.resolveModelInfo(provider, model, signal)
+              used = admitStaticRulesFirst(blocks, candidate, {
+                estimateTokens: content => this.ctx.tokenMeter?.estimateMessage?.({role:'user',content}),
+                contextWindow: info?.context?.contextWindow,
+                maxOutputTokens: budget?.maxTokens ?? settings.nosigMaxTokens,
+                maxBytes: singleLimit,
+              })
+              if (used) blocks = candidate
+            } catch { /* unknown route/window: original blocks */ }
+            telemetry.writerStaticRulesFirst = { used }
+          }
+          const session = agent.session
+          let proposal
+          if (settings.nosigWriterComboProof === true && !settings.nosigWriterStablePrefix && !settings.nosigWriterStaticRulesFirst && !settings.nosigWriterToolDictionary && authorizationMode && singlePass) {
+            const state = this.writerToolDictionaries.get(session)
+            try {
+              const info = await this.ctx.llm.resolveModelInfo(provider, model, signal)
+              const previous = state?.mode === 'r90' && state?.provider === provider && state?.model === model && state?.end < region.end ? state.rows : undefined
+              proposal = prepareWriterCombo({numbered,messages,hostBlock:authorizationContext.hostBlock,prior,instruction,base:blocks,previous,
+                estimateTokens: content => this.ctx.tokenMeter?.estimateMessage?.({role:'user',content}),
+                contextWindow:info?.context?.contextWindow,maxOutputTokens:budget?.maxTokens ?? settings.nosigMaxTokens,maxBytes:singleLimit,coldGate:settings.nosigWriterComboColdGate !== false})
+              blocks = proposal.blocks
+            } catch { proposal = {used:false,reason:'preflight-unavailable'} }
+            telemetry.writerComboProof = {used:proposal.used,reason:proposal.reason,...proposal.telemetry}
+          }
+          if (settings.nosigWriterToolDictionary === true && authorizationMode && singlePass) {
+            const state = this.writerToolDictionaries.get(session)
+            try {
+              const modelInfo = await this.ctx.llm.resolveModelInfo(provider, model, signal)
+              const capacity = modelInfo?.context?.contextWindow
+              const reserved = budget?.maxTokens ?? settings.nosigMaxTokens
+              const previous = state?.provider === provider && state?.model === model && state?.end < region.end ? state.rows : undefined
+              proposal = prepareToolDictionary({
+                numbered, messages, hostBlock: authorizationContext.hostBlock, blocks, previous,
+                maxBytes: singleLimit,
+                estimateTokens: content => this.ctx.tokenMeter?.estimateMessage?.({role:'user',content}),
+                maxInputTokens: Number.isSafeInteger(capacity) && Number.isSafeInteger(reserved) ? capacity-reserved : undefined,
+              })
+            } catch { proposal = {used:false,reason:'preflight-unavailable'} }
+            telemetry.writerToolDictionary = proposal.used ? { used:true,...proposal.telemetry } : proposal
+          }
+          // Only retain bounded current-round bodies. Failed calls, route changes,
+          // disabled mode, missing sources and restarts cannot carry stale text.
+          this.writerToolDictionaries.delete(session)
+          const answer = await callLedger(proposal?.used ? proposal.blocks : blocks,budget,settings.nosigMapReasoningEffort)
+          if (proposal?.used) this.writerToolDictionaries.set(session,{provider,model,end:region.end,rows:proposal.rows,...(proposal.mode==='r90'?{mode:proposal.mode}:{})})
+          return answer
+        },
       }).catch((error) => {
+        if (lifecycleMode) journal.append({ op: 'usage', usage: { ...extractionUsage }, segments: 0, declined: 'lifecycle-contract' })
         // Conversion happens here so the transaction records a native-shaped
         // ABORTED failure and the pre-step keeps the history.
         if (error?.code === 'ABORTED') {
@@ -1489,7 +1564,17 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // Denoise is a render-time view: the journal keeps every entry, the
     // checkpoint shows one current version per subject. Folding before the
     // byte cap is what lets unique facts keep their slot.
-    const denoise = settings.ledgerDenoise === true ? denoiseLedger(journal.entries()) : null
+    const elideUnusedProjection = settings.nosigLocalProjectionElision === true
+    let postLedger
+    let postLedgerBuilds = 0
+    const postEntries = () => {
+      if (elideUnusedProjection && postLedger !== undefined) return postLedger
+      postLedgerBuilds++
+      const entries = journal.entries()
+      if (elideUnusedProjection) postLedger = entries
+      return entries
+    }
+    const denoise = settings.ledgerDenoise === true ? denoiseLedger(postEntries()) : null
     const values = denoise === null ? journal.values : dedupeValues(journal.values, denoise.entries)
     let index = settings.evidenceIndexRows === 0
       ? []
@@ -1498,7 +1583,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     index = hardLimitIndex(index, 2)
     const allControls = controlEntriesNow.map((entry) => entry.text)
     const ledgerEntries = denoise === null
-      ? journal.entries()
+      ? postEntries()
       : pruneQuotedRequirements(denoise.entries, allControls)
     const commandMode = settings.controlMode === 'command-state'
     // The projection sees every request; only the quoted presentation is
@@ -1524,40 +1609,49 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       path: row.path, edit: row.edit, check: row.check, terms: termsOf(row.editText, 12),
     })))
     const receipts = recentReceipts(receiptRows)
-    const touchedPaths = rows.flatMap((row) => (row.calls ?? []).flatMap((call) => {
-      const out = []
-      if (typeof call.path === 'string' && call.path.length > 0) out.push(call.path)
-      if (typeof call.command === 'string') {
-        for (const match of call.command.matchAll(/[A-Za-z0-9_./\-]+\.[A-Za-z0-9]{1,5}/g)) out.push(match[0])
-      }
-      return out
-    }))
-    const pathSegments = pathSegmentsOf(touchedPaths)
-    const projected = engineState(journal.entries(), rows, mechanical, {
-      controls: settings.stateFromControls === false ? [] : stateControls,
-      pathSegments,
-      stateRows: settings.stateRows,
-      // Requests the extractor declared this region serves. The projection
-      // judges them by the receipts that follow, so a request no longer needs
-      // a file path in its text to enter the work state.
-      served: extraction?.served ?? [],
-      controlEntries: controlEntriesNow,
-      isSynthetic: (message) => {
-        const source = message?.source
-        return source !== undefined && source !== null && isCompactCheckpointSource(source)
-      },
-    })
-    // A region with no stated requirement still needs a state block a later
-    // model can rely on; the receipts say what ran, not who asked for it.
-    const projectedState = ['done', 'open', 'next', 'unknown'].some((key) => projected[key].length > 0)
-      ? projected
-      : {
-          done: [], open: [], next: [],
-          unknown: mechanical.length > 0
-            ? [...new Set(mechanical.slice(-2).map((row) =>
-              `${row.path} was edited at #${row.edit}; no active requirement matched it`))].slice(0, 6)
-            : ['No verified work state recorded in this region.'],
+    // A complete strict model state replaces the legacy heuristic projection.
+    // Commands still consume that projection; failed/non-strict model paths
+    // retain their original fallback. Neither receipts nor evidence recording
+    // is skipped. This is local work elision, not semantic classification.
+    const skipProjection = elideUnusedProjection && !commandMode
+      && authorizationMode && reduceResult?.lifecycleContract === true && reduceResult.authorizationContract === true
+    let projected, projectedState
+    if (!skipProjection) {
+      const touchedPaths = rows.flatMap((row) => (row.calls ?? []).flatMap((call) => {
+        const out = []
+        if (typeof call.path === 'string' && call.path.length > 0) out.push(call.path)
+        if (typeof call.command === 'string') {
+          for (const match of call.command.matchAll(/[A-Za-z0-9_./\-]+\.[A-Za-z0-9]{1,5}/g)) out.push(match[0])
         }
+        return out
+      }))
+      const pathSegments = pathSegmentsOf(touchedPaths)
+      projected = engineState(postEntries(), rows, mechanical, {
+        controls: settings.stateFromControls === false ? [] : stateControls,
+        pathSegments,
+        stateRows: settings.stateRows,
+        // Requests the extractor declared this region serves. The projection
+        // judges them by the receipts that follow, so a request no longer needs
+        // a file path in its text to enter the work state.
+        served: extraction?.served ?? [],
+        controlEntries: controlEntriesNow,
+        isSynthetic: (message) => {
+          const source = message?.source
+          return source !== undefined && source !== null && isCompactCheckpointSource(source)
+        },
+      })
+      // A region with no stated requirement still needs a state block a later
+      // model can rely on; the receipts say what ran, not who asked for it.
+      projectedState = ['done', 'open', 'next', 'unknown'].some((key) => projected[key].length > 0)
+        ? projected
+        : {
+            done: [], open: [], next: [],
+            unknown: mechanical.length > 0
+              ? [...new Set(mechanical.slice(-2).map((row) =>
+                `${row.path} was edited at #${row.edit}; no active requirement matched it`))].slice(0, 6)
+              : ['No verified work state recorded in this region.'],
+          }
+    }
     // The reduce handoff replaces the projection when it produced one: it read
     // the whole region, while the projection only sees the receipts. Requests it
     // gave no state are named, so a silent gap is distinguishable from a
@@ -1601,7 +1695,14 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // Control quotes are mandatory, so they are admitted only after the state
     // block and a ledger floor have their bytes. A configured cap is itself
     // bounded by what the passage budget leaves over.
-    const stateBlock = renderCheckpointState(storedState, nextMark)
+    const lifecycle = reduceResult?.lifecycleContract === true
+    if (lifecycle && (storedState.next.length !== reduceResult.next.length ||
+        storedState.next.some((row, index) => row !== reduceResult.next[index]))) {
+      throw new Error('wsc lifecycle contract: validated action identity lost during state projection; compaction declined')
+    }
+    const authorization = reduceResult?.authorizationContract === true
+    if (authorizationMode && !authorization) throw new LifecycleContractError('authorization source contract missing')
+    const stateBlock = renderCheckpointState(storedState, nextMark, { lifecycle, authorization })
     const stateReserve = byteLength(stateBlock)
     const ledgerReserve = settings.ledgerFloor === false
       ? 0
@@ -1652,14 +1753,21 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     let workingSetBlock = ''
     if (settings.workingset !== undefined) {
       const configured = typeof settings.workingset === 'object' ? settings.workingset : {}
-      const seed = messages
-        .filter((message) => isCheckpointSource(message.source))
-        .map((message) => projectMessageText(message))
-        .filter((text) => text !== '')
-        .join('\n\n')
-      const build = (configured.version ?? 1) >= 2 ? buildWorkingSetV2 : buildWorkingSet
-      const options = { ...configured }
-      const items = build(messages, seed === '' ? options : { ...options, seed })
+      let items
+      if ((configured.version ?? 1) >= 2) {
+        items = buildReceiptWorkingSet(rows, { ...configured,
+          history: () => originalReceiptEvents(sessionEvents(agent.session),
+            (event) => agent.session.deriveEventMessage(event)),
+        })
+      } else {
+        const seed = messages
+          .filter((message) => isCheckpointSource(message.source))
+          .map((message) => projectMessageText(message))
+          .filter((text) => text !== '')
+          .join('\n\n')
+        const options = { ...configured }
+        items = buildWorkingSet(messages, seed === '' ? options : { ...options, seed })
+      }
       if (items.length > 0) workingSetBlock = `## Working set\n${items.join('\n')}`
     }
     // Coverage counts only recorded edits: a request still inside the current,
@@ -1667,7 +1775,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // calling the work open.
     const board = settings.requirementBoard === true
       ? requirementBoardText(requirementBoard(
-          control.map((text) => ({ text, seq: controlEntriesNow.find((entry) => entry.text === text)?.seq ?? null })),
+          control.map((text, index) => ({ text,
+            seq: controlEntriesNow[windowed.indices[index]]?.seq ?? null,
+            number: windowed.indices[index] + 1 })),
           journal.receipts))
       : ''
     const progressBlock = settings.progressBoard === true
@@ -1680,7 +1790,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const latestControlText = settings.passageLatest === false
       ? ''
       : ((commandMode || headMode ? allControls.at(-1) : control.at(-1)) ?? '')
-    const currentLedgerIds = new Set(journal.entries()
+    const currentLedgerIds = new Set(postEntries()
       .filter((entry) => !priorLedgerIds.has(entry.id)).map((entry) => entry.id))
     const passage = renderPassage({
       ledgerCurrentIds: currentLedgerIds,
@@ -1719,7 +1829,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         : errorPinOf(rows, { requireActionable: true }),
       omittedTopics: false,
       checkSummary: true,
-      recent: settings.passageRecent === false ? '' : recentChanges(mechanical),
+      recent: settings.passageRecent === false ? '' : recentChanges(receiptRows),
       receipts,
       index,
       indexCompact: true,
@@ -1773,13 +1883,43 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const withGaps = gapText === '' ? body : `${body}\n\n${gapText}`
     // `renderPassage` spent the budget; appending after it could push the
     // checkpoint past the ceiling it was trimmed to.
-    const text = gapText === '' || byteLength(withGaps) <= budget ? withGaps : body
+    const ordinaryText = gapText === '' || byteLength(withGaps) <= budget ? withGaps : body
+    // Experiment only; do not change head/command/preview/default semantics.
+    let text = ordinaryText
+    if ((settings.nosigExactControlPresentation === true || settings.nosigTemplateControlPresentation === true) && !commandMode && !headMode &&
+        denoise !== null && windowed.omitted === 0 && previewedControls === 0 &&
+        windowed.indices.length === controlEntriesNow.length &&
+        windowed.indices.every((n,i)=>n===i)) {
+      const entries = []
+      for (let i=0;i<controlEntriesNow.length;i++) {
+        const entry=controlEntriesNow[i]
+        const event=Number.isSafeInteger(entry.seq)?eventAt(agent.session,entry.seq):undefined
+        if(!event)break
+        let source
+        try{source=agent.session.deriveEventMessage(event)}catch{break}
+        const kind=source?.source?.kind
+        if(source?.role!=='user'||!['user','goal'].includes(kind)||toolResultOf(source)!==undefined)break
+        const original=(kind==='goal'?goalObjective(projectMessageText(source)):projectMessageText(source)).trim()
+        if(original!==entry.text||original!==control[i])break
+        entries.push({number:i+1,seq:entry.seq,kind,text:original})
+      }
+      if(entries.length===controlEntriesNow.length){
+        const presentation=selectControlPresentation({checkpoint:ordinaryText,entries,fullWindow:true,budget,templates:settings.nosigTemplateControlPresentation===true})
+        text=presentation.text
+        telemetry.control.presentation={used:presentation.used,savedBytes:presentation.savedBytes,reason:presentation.reason??null,...(presentation.format?{format:presentation.format,groups:presentation.groups,grouped:presentation.grouped}:{})}
+      }
+    }
+    if (settings.nosigMultiSourceRefs === true && postEntries().some(row => Array.isArray(row.sourceSeqs))) {
+      if (journal.storage.writeFailed || byteLength(text) > budget)
+        throw new Error('wsc multi-source: durable source list or checkpoint budget unavailable; compaction declined')
+    }
     if (storedState === null || text.length === 0) throw new Error('wsc: state_required')
     if (sourceBytes >= 8000 && byteLength(text) >= sourceBytes * 0.85) {
       // A tiny region can be nearly as large as its checkpoint without the
       // checkpoint being wrong; the ratio only means something above a floor.
       throw new Error('wsc: checkpoint_not_smaller')
     }
+    if(elideUnusedProjection)telemetry.localProjectionElision={projectionElided:skipProjection,postLedgerBuilds}
     this.#recordTelemetry(agent, {
       nosig: telemetry,
       control: telemetry.control,
@@ -1808,6 +1948,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       summary: [{ type: 'text', text }],
       state: storedState,
       nextState: nextMark,
+      ...(authorization ? {authorizationContract:true} : {}),
       provider: typeof provider === 'string' && provider !== '' ? provider : 'wsc',
       model: typeof model === 'string' && model !== '' ? model : 'nosig',
       // The native event carries one auxiliary-call usage; for nosig that is the
@@ -2194,14 +2335,8 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     }
   }
 
-  async #consider(agent, signal) {
-    const settings = this.ctx.get('wscConfig')?.value
-    if (process.env.WSC_DEBUG === '1' && !this.#debugged) {
-      this.#debugged = true
-      process.stderr.write(`wsc settings: ${JSON.stringify(settings ?? null)}\n`)
-    }
-    if (settings === undefined || settings.mode === 'off') return
-
+  async resolveWscPressureSpec(agent, signal, settings = this.ctx.get('wscConfig')?.value) {
+    if (settings === undefined || settings.mode === 'off') return null
     const session = agent.session
     const target = routedTarget(session)
     if (target === undefined) return
@@ -2223,7 +2358,6 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         ? Math.min(working, Math.max(1024, Math.trunc(settings.capacityTokens)))
         : Math.max(1, Math.floor((working * settings.capacityPercent) / 100))
 
-    let measurement = this.ctx.tokenMeter.measure(session)
     const plan = thresholdPlan({
       warnTokens: settings.warnTokens,
       forceMarginRatio: settings.forceMarginRatio,
@@ -2233,6 +2367,22 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       budget,
       capacity,
     })
+    return {capacity,usable,budget,plan,thresholdTokens:plan.forceTokens ?? Math.ceil(budget * plan.forcePercent / 100),retainTokens:Math.floor(budget * settings.retainRatio)}
+  }
+
+  async #consider(agent, signal) {
+    const settings = this.ctx.get('wscConfig')?.value
+    if (process.env.WSC_DEBUG === '1' && !this.#debugged) {
+      this.#debugged = true
+      process.stderr.write(`wsc settings: ${JSON.stringify(settings ?? null)}\n`)
+    }
+    if (settings === undefined || settings.mode === 'off') return
+
+    const session = agent.session
+    const spec = await this.resolveWscPressureSpec(agent, signal, settings)
+    if (!spec) return
+    const {capacity, usable, budget, plan} = spec
+    let measurement = this.ctx.tokenMeter.measure(session)
     const warnPercent = plan.warnPercent
     const forcePercent = plan.forcePercent
     if (settings.warnTokens > 0 && plan.mode === 'ratio' && !this.thresholdWarned.has(session)) {
@@ -2319,7 +2469,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       return
     }
 
-    const range = selectCompactableRange(session, measurement, retainTokens, toolPairingBalancedBefore)
+    const range = selectCompactableRange(session, measurement, retainTokens, toolPairingBalancedBefore, settings.strategy === 'nosig' && settings.nosigTurnBoundaryAlignment === true, admission.floor)
     if (range === null) return
 
     this.pending.delete(session)
@@ -2332,6 +2482,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         retainTokens,
         reclaimTokens: admission.reclaimTokens,
         rangeTokens: range.tokens,
+        ...(range.boundaryAlignment?{boundaryAlignment:range.boundaryAlignment}:{}),
         reason: admission.reason,
       },
     })
@@ -2393,6 +2544,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       `wsc compaction (${timing.action}): shadowed ${result.shadowedSeqs.length} surface nodes, ` +
         `~${result.shadowedTokenCount} tokens (reclaim ~${admission.reclaimTokens}, ${admission.reason})`,
     )
+    return result
   }
 
   /**
@@ -2402,10 +2554,20 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
    * `mode !== 'active'` — so an explicit request published a native checkpoint.
    * Override it to keep the explicit path inside WSC and report its status.
    */
+  prepareWscAgent(agent) { this.#ensureTool(agent) }
+
+  async compactWscPressure(agent, signal) {
+    const settings = this.ctx.get('wscConfig')?.value
+    if (settings?.mode !== 'active') throw new Error('wsc active configuration required')
+    this.#ensureTool(agent)
+    return (await this.#consider(agent, signal)) ?? null
+  }
+
   async compactNow(agent, signal, sourceCommandId) {
     const session = agent?.session
     if (session === undefined) return super.compactNow(agent, signal, sourceCommandId)
     this.manual.add(session)
+    this.manualLegacyBlocked.delete(session)
     let tokens = 0
     try {
       tokens = this.ctx.tokenMeter?.measure(session)?.totalTokens ?? 0
@@ -2439,16 +2601,25 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       })
       return result
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const legacyBlocked = signal?.aborted !== true && this.manualLegacyBlocked.has(session)
+      const message = legacyBlocked
+        ? 'Legacy session: use 1.2.7-bate or verified migration.'
+        : error instanceof Error ? error.message : String(error)
       writeStatus(session.id, {
         phase: signal?.aborted === true ? 'cancelled' : 'declined',
         manual: true,
         action: 'model',
         message: message.slice(0, 160),
       })
+      if (legacyBlocked) {
+        const blocked = new Error(message, { cause: error })
+        blocked.code = 'WSC_LEGACY_IDENTITY_REBUILD_REQUIRED'
+        throw blocked
+      }
       throw error
     } finally {
       this.manual.delete(session)
+      this.manualLegacyBlocked.delete(session)
     }
   }
 

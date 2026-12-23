@@ -102,3 +102,15 @@ test('single: the prompt owns compaction and answered completion', () => {
   assert.match(SINGLE_PROMPT, /a request to compact that this handoff fulfills/)
   assert.match(SINGLE_PROMPT, /do not use it for answered-in-place requests/)
 })
+
+test('single: repair bare user numbers together with bare message cites without changing text', () => {
+  const literal = 'example: "req":u42, still text'
+  const raw = '{"relations":[{"text":"fact","cites":[m1],"serves":[u1]}],"done":[{"req":u1,"fact":' +
+    JSON.stringify(literal) + '}],"open":[{"req":u99,"fact":"bad"}],"headline":"state","headline_req":u1}'
+  const result = readSingle(raw, { controlCount: 2 })
+  assert.deepEqual(result.relations[0].cites, [1])
+  assert.deepEqual(result.state.done, ['req#1; ' + literal])
+  assert.deepEqual(result.state.open, [])
+  assert.equal(result.state.intent.headlineReq, 1)
+  assert.equal(readSingle('{"done":[{"req":m1}]}', { controlCount: 1 }), null)
+})

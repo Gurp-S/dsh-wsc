@@ -1,5 +1,8 @@
 # dsh-wsc
 
+> **main 源码维护更新（未发布 npm）**。本分支已整合新机制，但 package.json 仍保持现行 npm 版本 1.2.6。普通 npm 安装不会取得这批源码更新。请在独立 DSH profile 和新会话中验证；旧会话原版本及账本保留，缺少可证明身份的旧记录不会自动迁移。详见 [源码更新说明](docs/main-source-update.md)。
+
+
 **给 DeepSeek Harness 的长会话压缩保留工作状态和可回查的证据。**
 
 WSC（Work State Compaction）是 DeepSeek Harness 的社区压缩后端，包名 `@gurp-s/dsh-wsc`。它在 `cordis` 预设中接替原生的 `compaction-basic`，把用户要求、工作状态和回查入口整理成一份检查点。继续任务时，可以按事件编号（如 `#19`）回查当时改了什么、跑了什么。
