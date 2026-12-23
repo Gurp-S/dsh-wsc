@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,6 +10,7 @@ import {
   discard,
   install,
   loadOperations,
+  loadOperationAt,
   recordOperation,
 } from '../lib/publication.js'
 
@@ -95,4 +96,23 @@ test('publication: the journal keeps the newest row per operation', () => {
   assert.equal(operations.size, 2)
   assert.equal(operations.get('op1').state, 'confirmed')
   assert.equal(loadOperations(home, 'other').size, 0)
+})
+
+
+test('exact operation lookup preserves latest-valid row, malformed and large-row behavior', () => {
+ const home = mkdtempSync(join(tmpdir(),'wsc-op-at-')),dir=join(home,'wsc','operations'),id='scope/session',file=join(dir,'scope_session.jsonl')
+ mkdirSync(dir,{recursive:true})
+ try {
+  const compare=ids=>{const full=loadOperations(home,id);for(const k of ids)assert.deepEqual(loadOperationAt(home,id,k),full.get(k))}
+  writeFileSync(file,[JSON.stringify(ready()),'{invalid',JSON.stringify({id:'op1',state:'unknown'}),JSON.stringify({id:1,state:'ready'})].join('\r\n'))
+  compare(['op1','none','1']);assert.equal(loadOperationAt(home,id,'op1').state,'unknown')
+  appendFileSync(file,'\n'+Array.from({length:1000},(_,i)=>JSON.stringify({id:'x'+i,state:'ready',payload:'中文😀'.repeat(50)})).join('\n')+'\n'+JSON.stringify({id:'op1',state:'confirmed'}))
+  compare(['op1','x1','x500','x999','none'])
+  assert.equal(loadOperationAt(home,id,'op1').state,'confirmed')
+  appendFileSync(file,'\n'+JSON.stringify({id:'huge',payload:'z'.repeat(500000)})+'\n')
+  compare(['op1','huge','none'])
+  assert.deepEqual(loadOperationAt(home,id,'huge'),loadOperations(home,id).get('huge'))
+  const old=loadOperationAt(home,id,'op1');assert.throws(()=>confirm(old,receipt()),/host_receipt_conflict/)
+  assert.equal(loadOperationAt(home,'other','op1'),undefined)
+ }finally{rmSync(home,{recursive:true,force:true})}
 })

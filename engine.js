@@ -28,7 +28,7 @@ import {
 } from './lib/selection.js'
 import { messageText as projectMessageText, toolResultOf, toolResultSearch } from './lib/projection.js'
 import { compactHistoryPage } from './lib/history-page-view.js'
-import { canonicalJson, digest, loadEvidence, loadHistoryIndex, read as readEvidence, recordEvidence, recordHistoryIndex, sessionStore } from './lib/evidence.js'
+import { canonicalJson, digest, loadEvidenceAt, loadHistoryMatchIndex, read as readEvidence, recordEvidence, recordHistoryIndex, sessionStore } from './lib/evidence.js'
 import { eventAt, sessionEvents, historyQueryEvents, validateHistoryQueryOrder, validateHistoryQueryFilters, withinHistoryQueryBounds } from './lib/session.js'
 import { originalReceiptEvents, readReceiptHistoryFromSession } from './lib/receipt-history.js'
 import {
@@ -36,7 +36,7 @@ import {
   preservePriorOpenScope, renderCheckpointState,
 } from './lib/checkpoint-state.js'
 import { sha256Hex } from './lib/excerpts.js'
-import { confirm as confirmInstall, loadOperations, recordOperation } from './lib/publication.js'
+import { confirm as confirmInstall, loadOperationAt, recordOperation } from './lib/publication.js'
 import { ResourceIO } from './lib/resources.js'
 import { UnderstandingStore } from './lib/understanding.js'
 import { currentEntries } from './lib/state-view.js'
@@ -472,7 +472,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         // issued: same session, provider, model and summary digest. Anything
         // else is an unknown install and is reported rather than recorded.
         const packageDigest = sha256Hex(canonicalJson(Array.isArray(data.summary) ? data.summary : []))
-        const operation = loadOperations(home, session.id).get(packageDigest)
+        const operation = loadOperationAt(home, session.id, packageDigest)
         const inMemory = this.#telemetry.get(session.id)
         if (inMemory !== undefined) this.#telemetry.delete(session.id)
         // A replayed event or a restarted engine has no in-memory telemetry;
@@ -814,8 +814,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const readEvidencePage = (session, seq, args, explicitPage = false) => {
       let result
       try {
-        const index = loadEvidence(resolveHome(), session.id)
-        const { store, access } = sessionStore(session, index, fullText)
+        const index = loadEvidenceAt(resolveHome(), session.id, seq)
+        // Canonical evidence read consumes only the payload/digest; do not
+        // create a second, unused full-text projection of the same event.
+        const { store, access } = sessionStore(session, index)
         result = readEvidence(store, access, seq, { offset: args?.offset, limit: args?.limit })
       } catch (error) {
         // Ordinary history lookups retain the preview fallback. A caller
@@ -932,12 +934,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         const matches = []
         let found = 0
         // The existing index has a different projection and cannot exclude tool-only hits.
-        const historyIndex = queryFilters.scope === 'tool' ? null : loadHistoryIndex(resolveHome(), session.id)
+        const historyIndex = queryFilters.scope === 'tool' ? null : loadHistoryMatchIndex(resolveHome(), session.id, lower)
         for (const event of historyQueryEvents(sessionEvents(session), order)) {
           if (!withinHistoryQueryBounds(event.seq, queryFilters)) continue
           if (queryFilters.scope === 'tool' && !['tool/result','user/message'].includes(event.type)) continue
           const indexed = historyIndex?.get(event.seq)
-          if (indexed !== undefined && !indexed.includes(lower)) continue
+          if (indexed !== undefined && !indexed) continue
           const message = session.deriveEventMessage(event)
           if (message === null || message === undefined) continue
           const result = queryFilters.scope === 'tool' ? toolResultSearch(message) : null

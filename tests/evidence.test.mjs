@@ -123,6 +123,28 @@ test('evidence: a session store reads only the seqs its index recorded', () => {
   assert.throws(() => read(stale.store, stale.access, 3), /source_integrity_mismatch/)
 })
 
+test('evidence: canonical session read does not require a redundant readable projection', () => {
+  const message = { role: 'tool', content: [{ type: 'text', text: '中文😀abc' }] }
+  const session = { id: 'projection', eventAt: seq => seq === 4 ? {seq:4} : undefined, deriveEventMessage: () => message }
+  const index = new Map([[4,{seq:4,digest:digest(message)}]])
+  let count = 0
+  const before = sessionStore(session,index,() => { count++; return '中文😀abc' })
+  const after = sessionStore(session,index)
+  assert.deepEqual(read(before.store,before.access,4,{offset:0,limit:20}),read(after.store,after.access,4,{offset:0,limit:20}))
+  assert.equal(count,1)
+  assert.equal(after.store.sourceRow(4).text,undefined)
+  assert.throws(() => read(after.store,after.access,5),/Permission denied/)
+  const dir = mkdtempSync(join(tmpdir(),'wsc-optional-projection-'))
+  const locator = exportSources(before.store,before.access,[4],dir)[4]
+  assert.equal(readFileSync(locator.readable_path,'utf8'),'中文😀abc')
+  assert.equal(count,2)
+  const canonicalOnly = exportSources(after.store,after.access,[4],dir)[4]
+  assert.equal(canonicalOnly.sha256,locator.sha256)
+  assert.equal(canonicalOnly.readable_path,undefined)
+  const wrong = sessionStore(session,new Map([[4,{seq:4,digest:'bad'}]]))
+  assert.throws(() => read(wrong.store,wrong.access,4),/source_integrity_mismatch/)
+})
+
 test('evidence: export writes content-addressed objects with a readable sibling', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wsc-export-'))
   const locators = exportSources(store, allow, [7], dir)
