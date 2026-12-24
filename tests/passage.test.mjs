@@ -409,6 +409,22 @@ test('passage: preserve independent and same-population model-authored ratios ve
   }
 })
 
+test('passage: cap ranking computes a stable score once per active object', () => {
+  const rows = [
+    { id: 'a', key: 'a', kind: 'fact', text: 'value 2.5', order: 1 },
+    { id: 'b', key: 'b', kind: 'fact', text: 'value 2.6', order: 2 },
+    { id: 'c', key: '', kind: 'decision', text: 'ordinary', order: 3 },
+    { id: 'd', status: 'superseded', key: 'd', text: 'old', order: 4 },
+  ]
+  let calls = 0
+  const out = capLedger(rows, 150, { valueFirst: true, floor: false, scoreOf: () => { calls++; return 0 } })
+  assert.equal(calls, 3)
+  assert.deepEqual(out.entries.map(x => x.id), ['a', 'b'])
+  calls = 0
+  assert.equal(capLedger(rows, 0, { scoreOf: () => { calls++; return 0 } }).entries.length, 3)
+  assert.equal(calls, 0)
+})
+
 test('passage: neither explicit three-part ratio nor same-suite counts are rewritten', () => {
   const rows = [
     { key: 'alpha#passed', text: 'Alpha suite 317/809 passed', kind: 'fact', sourceSeq: 1 },

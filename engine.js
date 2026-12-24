@@ -50,12 +50,12 @@ import { planTextsOf, progressRows, renderProgress } from './lib/progress.js'
 import { applyModelNext } from './lib/next-model.js'
 import { buildReduceInput, parseReduce, REDUCE_PROMPT } from './lib/reduce.js'
 import { SINGLE_RETRY_CORRECTION } from './lib/single.js'
-import { cleanEntryText, denoiseLedger } from './lib/ledger-denoise.js'
+import { denoiseLedger } from './lib/ledger-denoise.js'
 import {
   asCheckpointState, engineState, goalObjective, notTrackedRows, pathSegmentsOf, receiptsFromRows,
   recentChanges, recentReceipts, significantTerms,
 } from './lib/state.js'
-import { hardLimitIndex, historyIndex, indexSourceCount } from './lib/evidence-index.js'
+import { hardLimitIndex, historyIndex, droppedIndexSourceCount } from './lib/evidence-index.js'
 import { renderPassage, windowControl, previewLongControls } from './lib/passage.js'
 import { scopeLedger } from './lib/ledger-scope.js'
 import { capacityWindow } from './lib/window.js'
@@ -171,22 +171,6 @@ const pruneQuotedRequirements = (entries, controls) => {
   })
 }
 
-const dedupeValues = (values, ledger) => {
-  const ledgerText = (ledger ?? [])
-    .map((entry) => cleanEntryText(entry.text).toLowerCase().replace(/\\/g, '/'))
-  const seen = new Set()
-  const kept = []
-  const rows = [...(values ?? [])]
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const row = rows[index]
-    const text = cleanEntryText(row.text ?? row.label).toLowerCase().replace(/\\/g, '/')
-    if (text === '' || seen.has(text)) continue
-    if (text.length >= 8 && ledgerText.some((line) => line.includes(text))) continue
-    seen.add(text)
-    kept.push(row)
-  }
-  return kept.reverse()
-}
 
 /**
  * The latest error in the region, pinned with its file:line when the result
@@ -1578,12 +1562,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       return entries
     }
     const denoise = settings.ledgerDenoise === true ? denoiseLedger(postEntries()) : null
-    const values = denoise === null ? journal.values : dedupeValues(journal.values, denoise.entries)
     let index = settings.evidenceIndexRows === 0
       ? []
       : historyIndex(rows, { limit: settings.evidenceIndexRows ?? 20 })
         .filter((row) => row.kind !== 'value')
     index = hardLimitIndex(index, 2)
+    const dropped = droppedIndexSourceCount(index, rows, journal.values, denoise?.entries ?? null)
     const allControls = controlEntriesNow.map((entry) => entry.text)
     const ledgerEntries = denoise === null
       ? postEntries()
@@ -1748,8 +1732,6 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     if (head?.degraded === true) {
       gaps.push('head: wording log unverifiable; every request quoted in full')
     }
-    const shownSeqs = new Set([...index.map((row) => row.seq), ...values.map((row) => row.seq)])
-    const dropped = Math.max(0, indexSourceCount(rows) - shownSeqs.size)
     // Optional file-state block: the reference leaves bodies to the index, but
     // the production A/B measured 41% more reads after a body-less checkpoint.
     // It stays a separate arm until the matrix prices it.
