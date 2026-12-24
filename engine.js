@@ -1,3 +1,4 @@
+import {proveLateCheckpointRows} from './lib/checkpoint-chronology.js'
 import { prepareToolDictionary } from './lib/writer-tool-dictionary.js'
 import {writerTextBlocks,admitStaticRulesFirst} from './lib/writer-prefix.js'
 import {prepareWriterCombo} from './lib/writer-combo-proof.js'
@@ -1111,7 +1112,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       const events = [...sessionEvents(agent.session)], nodes = [...agent.session.surface.nodes]
       const idx = nodes.indexOf(region.end), nextRetained = nodes[idx+1]
       if (!Number.isSafeInteger(region.watermark) || events.at(-1)?.seq !== region.watermark || idx < 0 ||
-          !Number.isSafeInteger(nextRetained) || nextRetained <= region.end || region.rows.some(r => r.seq > region.end)) {
+          !Number.isSafeInteger(nextRetained) || nextRetained <= region.end || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,digest=>loadOperationAt(home,agent.session.id,digest))) {
         throw new LifecycleContractError('authorization frozen ordered scope unsupported')
       }
       const boundary = { end: region.end, watermark: region.watermark, nextRetained }
