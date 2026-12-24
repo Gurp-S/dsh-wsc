@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  capLedger, expandRates, indexText, ledgerSentences, nextText, previewLongControls, receiptsText,
+  capLedger, indexText, ledgerSentences, nextText, previewLongControls, receiptsText,
   renderPassage, stateText, valuesText, windowControl,
 } from '../lib/passage.js'
 import { hardLimitIndex, historyIndex } from '../lib/evidence-index.js'
@@ -395,25 +395,31 @@ test('passage: only values a ledger row states are rendered, and as key pointers
   assert.match(text, /1 values not referenced by any relation archived/)
 })
 
-test('passage: an ambiguous pass rate is expanded when the scored count is known', () => {
-  const rows = [
-    { text: 'csm public: 769/809 direct questions scored' },
-    { text: 'csm-state-v1 pass: 317/809 vs 288/809 baseline' },
-  ]
-  const out = expandRates(rows)
-  // The row that states the scored count is itself the boundary, not a rate.
-  assert.equal(out[0].text, 'csm public: 769/809 direct questions scored')
-  assert.equal(out[1].text, 'csm-state-v1 pass: 317/769/809 vs 288/769/809 baseline')
+test('passage: preserve independent and same-population model-authored ratios verbatim', () => {
+  for (const bullets of [true, false]) {
+    const rows = [
+      { id: 'a', key: 'alpha#passed', kind: 'fact', text: 'Alpha suite: 317/809 passed', sourceSeq: 1, order: 1 },
+      { id: 'b', key: 'beta#scored', kind: 'fact', text: 'Beta suite: 769/809 direct questions scored', sourceSeq: 2, order: 2 },
+      { id: 'c', key: 'beta#passed', kind: 'fact', text: 'Beta suite: 288/769/809 explicitly recorded', sourceSeq: 3, order: 3 },
+      { id: 'd', key: 'gamma#passed', kind: 'fact', text: 'Gamma suite: 12/40 answered', sourceSeq: 4, order: 4 },
+    ]
+    const output = renderPassage({ ledger: rows, budget: 4096, bullets })
+    for (const row of rows) assert.ok(output.includes(row.text))
+    assert.doesNotMatch(output, /317\/769\/809/)
+  }
 })
 
-test('passage: a rate with a different population is left alone', () => {
+test('passage: neither explicit three-part ratio nor same-suite counts are rewritten', () => {
   const rows = [
-    { text: 'host pair: 5/5 both arms' },
-    { text: 'board: 12/40 answered' },
+    { key: 'alpha#passed', text: 'Alpha suite 317/809 passed', kind: 'fact', sourceSeq: 1 },
+    { key: 'alpha#scored', text: 'Alpha suite 769/809 direct questions scored', kind: 'fact', sourceSeq: 2 },
+    { key: 'alpha#explicit', text: 'Alpha suite 317/769/809 explicitly recorded', kind: 'fact', sourceSeq: 3 },
   ]
-  const out = expandRates(rows)
-  assert.equal(out[0].text, 'host pair: 5/5 both arms')
-  assert.equal(out[1].text, 'board: 12/40 answered')
+  for (const bullets of [true, false]) {
+    const text = renderPassage({ ledger: rows, budget: 4096, bullets })
+    for (const row of rows) assert.ok(text.includes(row.text))
+    assert.doesNotMatch(text, /317\/769\/769\/809/)
+  }
 })
 
 test('passage: a fact entry points at the shadowed bytes that carry it', () => {
