@@ -64,7 +64,7 @@ import { buildHead } from './lib/user-history.js'
 import { classifyCommands, renderCommandState } from './lib/command-state.js'
 import { buildWorkingSet } from './lib/workingset.js'
 import { buildReceiptWorkingSet } from './lib/workingset-v2.js'
-import { checkpointBudget } from './lib/checkpoint-budget.js'
+import { checkpointBudget,assertCheckpointCeiling } from './lib/checkpoint-budget.js'
 import {
   LedgerJournal, runExtraction, runExtractionOnce, runSinglePass, segmentMessages, numberedSegment,
 } from './lib/nosig.js'
@@ -1912,6 +1912,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         telemetry.control.presentation={used:presentation.used,savedBytes:presentation.savedBytes,reason:presentation.reason??null,...(presentation.format?{format:presentation.format,groups:presentation.groups,grouped:presentation.grouped}:{})}
       }
     }
+    assertCheckpointCeiling(text,settings.payload)
     if (settings.nosigMultiSourceRefs === true && postEntries().some(row => Array.isArray(row.sourceSeqs))) {
       if (journal.storage.writeFailed || byteLength(text) > budget)
         throw new Error('wsc multi-source: durable source list or checkpoint budget unavailable; compaction declined')
@@ -2032,6 +2033,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     })
     this.#recordTelemetry(agent, { control })
     if (!state || text.length === 0) throw new Error('wsc: state_required')
+    assertCheckpointCeiling(text,settings.payload)
     if (byteLength(text) >= sourceBytes * 0.85) throw new Error('wsc: checkpoint_not_smaller')
 
     this.ctx.logger.info(
@@ -2315,6 +2317,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     if (continuity && (sessionEvents(agent.session).at(-1)?.seq ?? 0) !== continuity.throughSeq) {
       throw new Error('wsc: continuity_source_advanced')
     }
+    assertCheckpointCeiling(checkpoint.text,settings.payload)
     selection.droppedAmbiguous = checkpoint.droppedAmbiguous
     selection.droppedFacts = checkpoint.droppedFacts
     this.#recordTelemetry(agent, { control: checkpoint.control, payload: checkpoint.payload })
