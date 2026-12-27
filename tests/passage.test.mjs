@@ -44,9 +44,9 @@ test('passage: a receipt already stated by the state is not repeated', () => {
     path: 'src/report.js', edit: 4, check: 6, command: 'npm test', result: 'ok', stale: false,
   }]
   assert.equal(receiptsText(receipts, ['src/report.js matches (edit #4, check #6 npm test: ok)']), '')
-  assert.match(receiptsText(receipts), /^Checks: check #6 \(npm test → ok\) covers src\/report\.js \(edit #4\)\.$/)
+  assert.match(receiptsText(receipts), /^Checks: check #6 \(npm test → ok\) after src\/report\.js \(edit #4\)\.$/)
   assert.match(receiptsText([{ path: 'a.js', edit: 2, check: null }]),
-    /^Checks: a\.js was edited at #2 and no later check covers it\.$/)
+    /^Checks: a\.js was edited at #2 with no linked check\.$/)
 })
 
 test('passage: values render newest first and name archived keys', () => {
@@ -248,7 +248,7 @@ test('passage: state and the working set precede the ranked ledger', () => {
     '## Current state (model account; unverified)',
     '## Working set',
     'Ledger (current): Decision: keep the flag.',
-    'Checks: check #4 (npm test → ok) covers src/report.js (edit #3).',
+    'Checks: check #4 (npm test → ok) after src/report.js (edit #3).',
   ])
   assert.ok(text.indexOf('## Current state') < text.indexOf('## Working set'))
   assert.ok(text.indexOf('## Working set') < text.indexOf('Ledger (current)'))
@@ -375,12 +375,12 @@ test('passage: omitted ledger entries keep a count, not a second total', () => {
 
 test('checks: files sharing one check are grouped into one sentence', () => {
   const text = receiptsText([
-    { path: 'a.js', edit: 10, check: 11, command: 'node --test', result: 'ok' },
-    { path: 'b.js', edit: 12, check: 11, command: 'node --test', result: 'ok' },
+    { path: 'a.js', edit: 9, check: 11, command: 'node --test', result: 'ok' },
+    { path: 'b.js', edit: 10, check: 11, command: 'node --test', result: 'ok' },
     { path: 'c.js', edit: 13, check: null },
   ])
-  assert.match(text, /check #11 \(node --test → ok\) covers a\.js \(edit #10\), b\.js \(edit #12\)\./)
-  assert.match(text, /c\.js was edited at #13 and no later check covers it\./)
+  assert.match(text, /check #11 \(node --test → ok\) after a\.js \(edit #9\), b\.js \(edit #10\)\./)
+  assert.match(text, /c\.js was edited at #13 with no linked check\./)
 })
 
 test('passage: only values a ledger row states are rendered, and as key pointers', () => {

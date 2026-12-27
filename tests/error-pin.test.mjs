@@ -28,13 +28,13 @@ test('error pin: a spill envelope is never pinned, even when flagged', () => {
 test('error pin: a real flagged failure keeps a workspace location only', () => {
   const text = `Error: Cannot find module './store.js'\n    at src\\report.js:3:1\n`
   const pin = errorPinOf([resultRow(1, text, true)])
-  assert.match(pin, /^## Unresolved error\n- .*Error: Cannot find module/)
+  assert.match(pin, /^## Last error\n- .*Error: Cannot find module/)
   assert.ok(!pin.includes('AppData'))
 })
 
 test('error pin: an explicit error head counts without a runtime flag', () => {
   const text = 'Traceback (most recent call last):\n  File "src/report.js", line 2\n'
-  assert.match(errorPinOf([resultRow(1, text)]), /^## Unresolved error\n- Traceback/)
+  assert.match(errorPinOf([resultRow(1, text)]), /^## Last error\n- Traceback/)
 })
 
 test('error pin: a value line that merely mentions error does not count', () => {
@@ -53,7 +53,7 @@ test('error pin: the newest actionable failure wins, environmental noise is skip
 
 test('error pin: actionable mode hides failures with no address or command', () => {
   const text = 'Traceback (most recent call last):\n  File "src/report.js", line 2\n'
-  assert.match(errorPinOf([resultRow(1, text)]), /^## Unresolved error/)
+  assert.match(errorPinOf([resultRow(1, text)]), /^## Last error/)
   assert.equal(errorPinOf([resultRow(1, text)], { requireActionable: true }), '')
   const call = {
     seq: 0,
@@ -89,11 +89,11 @@ test('path helpers: siblings outside the workspace are not sources', () => {
   assert.equal(isOutsideWorkspace(spill), true)
 })
 
-test('a successful rerun is not headed unresolved', () => {
+test('a subsequent same-text command without detected error is reported as an observation', () => {
   const call = id => ({ message: { role: 'assistant', content: [
     { type: 'tool-call', id, name: 'shell', arguments: '{"command":"node --test"}' },
   ] } })
   const pin = errorPinOf([call('c1'), resultRow(1, 'Error: bad', true), call('c2'), resultRow(2, 'ok')])
-  assert.match(pin, /^## Recovered command/)
-  assert.match(pin, /recovered at #2/)
+  assert.match(pin, /^## Last error/)
+  assert.match(pin, /same text: later #2 no error detected/)
 })

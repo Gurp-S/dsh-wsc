@@ -13,29 +13,29 @@ window.__ModuleLoader__.load({
         title: 'Context compaction',
         intro: 'WSC replaces the shipped summarizer inside the active agent preset. Changes apply immediately. The defaults are already tuned; most people never need to touch this.',
         mode: 'Mode',
-        modeDesc: 'Shadow mode only measures, never compacts',
+        modeDesc: 'Shadow logs context pressure. Automatic compaction uses DSH rather than a WSC checkpoint; it can change context and incur model charges.',
         modeActive: 'Active',
-        modeShadow: 'Shadow (measure only)',
+        modeShadow: 'Shadow (log pressure)',
         modeOff: 'Off',
         warn: 'Warning threshold (%)',
         warnDesc: 'At this point the model is asked to compact at a natural break',
         force: 'Forced threshold (%)',
         forceDesc: 'At this point compaction happens immediately, no more waiting',
-        effort: 'Compression model thinking level',
-        effortDesc: 'The biggest cost lever. Choosing Off may invalidate the cache on some models',
-        effortInherit: 'Inherit session',
+        effort: 'Writer / extraction reasoning',
+        effortDesc: 'Requests a level; the host model decides how it is mapped. Off does not guarantee zero reasoning. If the model does not support the requested level, the compaction request can be rejected.',
+        effortFallback: 'unsupported; uses Low without changing the profile',
         effortOff: 'Off',
-        effortLow: 'Low',
-        effortMedium: 'Medium',
+        effortLow: 'Low (default)',
         effortHigh: 'High',
+        effortMax: 'Maximum',
         advanced: 'Advanced settings',
         effectiveWindow: 'Working window (tokens)',
         effectiveWindowDesc: '0 = model window; only smaller-window models need this changed',
         verify: 'Entry verification',
-        verifyLiteral: 'Literal anchors (default)',
+        verifyLiteral: 'Source matching (default)',
         verifyCite: 'Citation only',
         verifyQuote: 'Verbatim quote',
-        verifyHint: 'Literal anchors (default): numbers, paths and identifiers in an entry must appear in the cited message, otherwise the entry is rejected. Blocks fabricated values at moderate cost. Citation only: only checks that the cited message exists; cheapest, but fabricated values may slip in. Verbatim quote: the model must supply exact supporting text and the engine checks it word for word; most trustworthy, but more output and more expensive.',
+        verifyHint: 'Source matching looks for a recognized anchor and may relocate the citation within the segment. It also checks recognized decimals and --flags, not every number, path or identifier. Citation mode checks references; quote mode checks for matching text. Neither a source match nor a quote proves a conclusion, its applicability or permission to act.',
         unavailable: 'This profile does not serve the WSC configuration.',
         saved: 'Saved',
         failed: 'Not saved',
@@ -58,29 +58,29 @@ window.__ModuleLoader__.load({
         title: '上下文压缩',
         intro: 'WSC 替换当前 preset 的摘要器，修改即时生效。默认已经调好，一般不用动。',
         mode: '模式',
-        modeDesc: '影子模式只测量不压缩',
+        modeDesc: '影子模式记录上下文压力。自动压缩时用 DSH 原生摘要，不用 WSC 检查点；仍可能改写上下文并产生模型费用。',
         modeActive: '启用',
-        modeShadow: '影子（只测量）',
+        modeShadow: '影子（记录压力）',
         modeOff: '关闭',
         warn: '提醒阈值（%）',
         warnDesc: '到这里提醒模型找自然断点压缩',
         force: '强制阈值（%）',
         forceDesc: '到这里不再等，直接压缩',
-        effort: '压缩模型思考档位',
-        effortDesc: '成本最大杠杆；选「关闭」在部分模型上可能让缓存失效',
-        effortInherit: '继承会话',
+        effort: 'Writer / 提取推理档位',
+        effortDesc: '这里只设置请求档位，实际映射由宿主模型决定。「关闭」不保证零推理；若模型不支持所选档位，压缩请求可能被拒绝。',
+        effortFallback: '不支持，实际按低档使用；保留已存配置',
         effortOff: '关闭',
-        effortLow: '低',
-        effortMedium: '中',
+        effortLow: '低（默认）',
         effortHigh: '高',
+        effortMax: '最高',
         advanced: '高级设置',
         effectiveWindow: '有效窗口（token）',
         effectiveWindowDesc: '0 = 模型窗口；小窗口模型才需要改',
         verify: '条目校验',
-        verifyLiteral: '字面锚点（默认）',
+        verifyLiteral: '来源匹配（默认）',
         verifyCite: '仅校验引用',
         verifyQuote: '逐字引文',
-        verifyHint: '字面锚点（默认）：条目里的数字、路径、标识符必须出现在被引用的消息里，否则丢弃；挡得住编造值，成本适中。仅校验引用：只要求引用存在，最便宜，但编造值可能混进来。逐字引文：模型必须给出原文，引擎逐字核对，最可信，但输出更多、更贵。',
+        verifyHint: '来源匹配查找可识别的锚点，必要时可在段内重新定位引用。另核对可识别的小数和 --flag，不会逐一核实所有数字、路径或标识符。引用模式检查来源，逐字引文模式检查原文是否匹配。来源或引文匹配，不代表结论、适用范围或操作授权正确。',
         unavailable: '当前 profile 没有提供 WSC 配置。',
         saved: '已保存',
         failed: '未保存',
@@ -304,7 +304,7 @@ window.__ModuleLoader__.load({
       // A stored value outside the option list (hand-edited profile) is
       // shown as itself instead of a blank select, so the user can see
       // what is actually configured before changing it.
-      const selectField = (key, actual, options, ariaLabel) => {
+      const selectField = (key, actual, options, ariaLabel, fallbackHint) => {
         const known = options.some(([optionValue]) => optionValue === actual)
         return h(
           'select',
@@ -314,7 +314,8 @@ window.__ModuleLoader__.load({
             value: actual,
             onChange: (event) => { write([key, event.target.value]).catch(() => {}) },
           },
-          known ? null : h('option', { value: actual }, `${actual} (${t('unknownValue')})`),
+          known ? null : h('option', { value: actual, disabled: fallbackHint !== undefined },
+            `${actual} (${fallbackHint ?? t('unknownValue')})`),
           options.map(([optionValue, label]) => h('option', { value: optionValue }, label)),
         )
       }
@@ -331,13 +332,16 @@ window.__ModuleLoader__.load({
         ['quote', t('verifyQuote')],
       ], t('verify'))
 
-      const effort = selectField('nosigReasoningEffort', String(value.nosigReasoningEffort ?? ''), [
-        ['', t('effortInherit')],
+      // Use the extraction setting the engine consumes. Invalid stored values
+      // are display-only; never migrate the separate legacy reducer option.
+      const map = value.nosigMapReasoningEffort
+      const mapDisplay = map === undefined ? 'low' : (typeof map === 'string' ? map : '')
+      const effort = selectField('nosigMapReasoningEffort', mapDisplay, [
         ['off', t('effortOff')],
         ['low', t('effortLow')],
-        ['medium', t('effortMedium')],
         ['high', t('effortHigh')],
-      ], t('effort'))
+        ['max', t('effortMax')],
+      ], t('effort'), t('effortFallback'))
 
       const warnPercent = Math.round((value.warnRatio ?? 0.8) * 100)
       const forcePercent = Math.round((value.forceRatio ?? 0.85) * 100)
@@ -368,7 +372,7 @@ window.__ModuleLoader__.load({
         warnPercent > forcePercent
           ? h('p', { style: styles.hint }, t('thresholdHint'))
           : null,
-        h(Row, { label: t('effort'), desc: t('effortDesc') }, effort),
+        value.strategy === 'selection' ? null : h(Row, { label: t('effort'), desc: t('effortDesc') }, effort),
         h('details', { style: styles.details },
           h('summary', { style: styles.summary }, t('advanced')),
           h(Row, { label: t('effectiveWindow'), desc: t('effectiveWindowDesc') },

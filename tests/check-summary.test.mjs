@@ -45,6 +45,6 @@ test('checks: the receipt sentence prefers the suite summary', () => {
       kind: 'summary', tests: 6, pass: 6, fail: 0, skipped: 0,
     },
   }], [], { summary: true })
-  assert.match(text, /check #11 \(node --test → 6 pass \/ 0 fail\) covers markdown-split\.test\.js \(edit #10\)/)
+  assert.match(text, /check #11 \(node --test → 6 pass \/ 0 fail\) after markdown-split\.test\.js \(edit #10\)/)
   assert.doesNotMatch(text, /first case/)
 })
