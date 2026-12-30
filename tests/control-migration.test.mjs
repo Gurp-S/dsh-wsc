@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {proveLegacyMigration,stageLegacyMigration} from '../lib/control-migration.js'
+import {proveLegacyMigration,stageLegacyMigration,syncMigrationDirectory} from '../lib/control-migration.js'
 import {LedgerJournal} from '../lib/nosig.js'
 import {renderCheckpointState} from '../lib/checkpoint-state.js'
 import {validateControlHistory} from '../lib/control-identity.js'
@@ -58,3 +58,28 @@ test('reject legacy source order conflict and older checkpoint activation even i
 })
 
 test('refuse noncanonical native framing, missing close and altered transaction source list',()=>{const f=fixture();for(const change of [e=>e[4].sourceEventSeqs[0]=1,e=>e[4].surfaceOp.endSeq=1,e=>e[4].data.message.content[1]={type:'text',text:'tampered'},e=>e.pop()]){const events=structuredClone(f.events);change(events);assert.throws(()=>proveLegacyMigration({...f,events}),/unverified/)}})
+
+test('only verified Windows directory fsync EPERM gets an explicit degraded durability result',()=>{
+ const directory=()=>({isDirectory:()=>true}),e=(code,syscall='fsync')=>Object.assign(Error(code),{code,syscall})
+ let closes=0
+ const args={open:()=>99,stat:directory,close:()=>closes++}
+ assert.equal(syncMigrationDirectory('fixture',{...args,platform:'win32',sync:()=>{throw e('EPERM')}}),'win32-directory-fsync-unavailable')
+ assert.equal(syncMigrationDirectory('fixture',{...args,platform:'linux',sync:()=>{}}),'synced')
+ assert.throws(()=>syncMigrationDirectory('fixture',{...args,platform:'linux',sync:()=>{throw e('EPERM')}}),/EPERM/)
+ for(const code of ['EIO','ENOSPC','EACCES','EBADF','EINVAL'])assert.throws(()=>syncMigrationDirectory('fixture',{...args,platform:'win32',sync:()=>{throw e(code)}}),new RegExp(code))
+ assert.throws(()=>syncMigrationDirectory('fixture',{...args,platform:'win32',sync:()=>{throw e('EPERM','open')}}),/EPERM/)
+ assert.throws(()=>syncMigrationDirectory('fixture',{...args,platform:'win32',stat:()=>({isDirectory:()=>false}),sync:()=>{}}),/not a directory/)
+ assert.throws(()=>syncMigrationDirectory('fixture',{...args,platform:'win32',open:()=>{throw e('EPERM','open')},sync:()=>{}}),/EPERM/)
+ assert.equal(closes,10)
+})
+
+test('staging file data sync failure still aborts without replacing or creating a candidate',async t=>{
+ const fs=(await import('node:fs')).default,{syncBuiltinESMExports}=await import('node:module')
+ const dir=mkdtempSync(join(tmpdir(),'wsc-migration-sync-')),f=fixture(),legacyFile=join(dir,'legacy'),destinationFile=join(dir,'new')
+ writeFileSync(legacyFile,f.legacyBytes)
+ const m=t.mock.method(fs,'fsyncSync',()=>{throw Object.assign(Error('fixture file sync failed'),{code:'EPERM',syscall:'fsync'})});syncBuiltinESMExports()
+ try{
+  assert.throws(()=>stageLegacyMigration({...f,legacyFile,destinationFile}),/fixture file sync failed/)
+  assert.equal(existsSync(destinationFile),false);assert.deepEqual(readFileSync(legacyFile),f.legacyBytes);assert.deepEqual(fs.readdirSync(dir),['legacy'])
+ }finally{m.mock.restore();syncBuiltinESMExports();rmSync(dir,{recursive:true,force:true})}
+})

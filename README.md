@@ -1,6 +1,6 @@
 # dsh-wsc
 
-> **main 源码维护更新（未发布 npm）**。本分支已整合新机制，但 package.json 仍保持现行 npm 版本 1.2.6。普通 npm 安装不会取得这批源码更新。请在独立 DSH profile 和新会话中验证；旧会话原版本及账本保留，缺少可证明身份的旧记录不会自动迁移。详见 [源码更新说明](docs/main-source-update.md)。
+> **1.2.7：Windows 兼容性更新。** 修复临时目录内工作区的路径识别，以及目录同步的 Windows 兼容问题。请使用独立 DSH home/profile 和新会话；旧会话继续用原 profile 和原插件版本。未验证旧会话原地升级。见 [1.2.7 发布说明](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/release-1.2.7.md)。
 
 
 **给 DeepSeek Harness 的长会话压缩保留工作状态和可回查的证据。**
@@ -174,13 +174,14 @@ WSC 1.2.6 的优势是压缩后仍能按检查点找回依据：配置数值 8/8
 
 ## 安装与试用
 
-WSC 已发布到 npm：@gurp-s/dsh-wsc。在已有 DeepSeek Harness 的环境中，进入 DSH 使用的配置目录（包含 package.json 与 node_modules 的 profile 目录，例如 ~/.dsh/profiles/desktop），执行：
+以下步骤仅用于独立的新 DSH home/profile 和新会话。已有安装请先关闭旧实例并完整备份原 DSH home（含配置、会话、journal、evidence）；不要在旧 profile 运行安装或更新，不要将新旧实例指向同一份数据。旧会话请保留原安装、锁文件及原插件版本。
+
+在新 profile 的配置目录（含自己的 package.json 和 node_modules）运行：
 
 ```bash
- npm install @gurp-s/dsh-wsc
+npm install --save-exact @gurp-s/dsh-wsc@1.2.7
 ```
 
-如果该目录由 pnpm 管理，改用 pnpm add @gurp-s/dsh-wsc。开发时也可以不装 npm 包，改为把本仓库链接到 node_modules/@gurp-s/dsh-wsc（Windows 可用目录联接 junction）。
 然后把以下内容加到该配置目录的 cordis 预设补丁中，启用 WSC 并停用原生压缩。安装或改动配置后重启 DSH。 [最小配置](https://github.com/Gurp-S/dsh-wsc/blob/main/profiles/default.cordis.patch.yml) · [Desktop 配置示例](https://github.com/Gurp-S/dsh-wsc/blob/main/profiles/README.md)
 
 ```yaml
