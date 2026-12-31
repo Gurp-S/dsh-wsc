@@ -283,11 +283,32 @@ const describeTool = (settings) => {
  * compacts without asking. A successful `compact_context` call records one
  * pending request that the next `agent/pre-step` executes.
  */
+// DSH 0.4 introduces host-owned recent-dialogue quotation even on an explicitly
+// selected compactRegion. WSC already owns the checkpoint and its kept tail.
+// Apply the no-quote default only when the loaded host advertises the tested
+// optional quote budget contract. Do not send new keys to older strict schemas.
+const hostQuoteKeys = ['quoteTokens', 'quoteRatio', 'quoteBeforeSummary', 'includeFailedToolCalls', 'retainTail']
+const hasHostQuotePolicy = policy => policy != null && hostQuoteKeys.some(key =>
+  Object.hasOwn(policy, key) && policy[key] !== undefined)
+function wscNativeConfig(config) {
+  const options = { ...config, auto: false }
+  const schema = BasicCompactionEngine.Config?.dict
+  const cap = schema?.quoteTokens
+  if (cap?.type !== 'number' || cap.meta?.min !== 0 || Object.hasOwn(cap.meta, 'default') ||
+      schema.quoteRatio?.type !== 'number' || schema.quoteBeforeSummary?.type !== 'boolean' ||
+      schema.includeFailedToolCalls?.type !== 'boolean' || schema.retainTail?.type !== 'boolean') return options
+  // One explicitly selected quote policy (including per-model policies) is an
+  // opt-out of the WSC default. Never change an explicit cap, ratio or form.
+  if (hasHostQuotePolicy(config) ||
+      (Array.isArray(config?.modelPolicies) && config.modelPolicies.some(hasHostQuotePolicy))) return options
+  return { ...options, quoteTokens: 0 }
+}
+
 export default class WscCompactionEngine extends BasicCompactionEngine {
   static inject = [...BasicCompactionEngine.inject, 'tools', 'wscConfig']
 
   constructor(ctx, config = {}) {
-    super(ctx, { ...config, auto: false })
+    super(ctx, wscNativeConfig(config))
     this.pending = new WeakSet()
     this.manual = new WeakSet()
     this.manualLegacyBlocked = new WeakSet()
@@ -326,9 +347,17 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
    */
   #policyEchoed = false
 
+  // Cordis calls a service with a traced receiver, which has no JS private
+  // brand. Use the instance only to look up private helpers and per-instance
+  // data. Helpers doing any service lookup still run with the caller's this.
+  static #owner(receiver) {
+    return #policyEchoed in receiver ? receiver : receiver[Symbol.for('cordis.original')]
+  }
+
   #echoPolicy(settings) {
-    if (this.#policyEchoed) return
-    this.#policyEchoed = true
+    const owner = WscCompactionEngine.#owner(this)
+    if (owner.#policyEchoed) return
+    owner.#policyEchoed = true
     const p = settings.payload
     this.ctx.logger.info(
       `wsc policy: fraction=${p.sourceFraction} maxChars=${p.maxChars} quote=${p.quoteMaxChars} priorDepth=${p.priorEchoDepth} outputs=${p.outputsItems} outputsWeight=${p.outputsWeight} priorItemCap=${p.priorItemCap} workingset=${settings.workingset === undefined ? 'off' : `on(v${settings.workingset.version ?? 1},files=${settings.workingset.maxFiles},cap=${settings.workingset.capChars})`}`,
@@ -973,18 +1002,18 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       const known = selectedRange.getStore()
       if (known && known.agent !== agent) throw new Error('wsc nosig region scope: cross-agent range; compaction declined')
       const region = resolveNosigRegion(agent.session, input.messages, { known, manual })
-      const invoke = () => this.#summarizeNosig(input, agent, signal, settings, region)
+      const invoke = () => WscCompactionEngine.#owner(this).#summarizeNosig.call(this, input, agent, signal, settings, region)
       const checkpoint = known ? await invoke() : await selectedRange.run(
         { agent, start: region.start, end: region.end }, invoke)
       assertCheckpointState(checkpoint)
-      this.#recordReady(checkpoint, agent)
+      WscCompactionEngine.#owner(this).#recordReady.call(this, checkpoint, agent)
       return checkpoint
     }
 
-    this.#echoPolicy(settings)
-    const checkpoint = await this.#summarizeCheckpoint(input, agent, signal, settings)
+    WscCompactionEngine.#owner(this).#echoPolicy.call(this, settings)
+    const checkpoint = await WscCompactionEngine.#owner(this).#summarizeCheckpoint.call(this, input, agent, signal, settings)
     assertCheckpointState(checkpoint)
-    this.#recordReady(checkpoint, agent)
+    WscCompactionEngine.#owner(this).#recordReady.call(this, checkpoint, agent)
     return checkpoint
   }
 
@@ -1095,11 +1124,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     if (authorizationMode) {
       const events = [...sessionEvents(agent.session)], nodes = [...agent.session.surface.nodes]
       const idx = nodes.indexOf(region.end), nextRetained = nodes[idx+1]
+      const emptyTail = region.emptyManualTail === true && idx === nodes.length-1 && nextRetained === undefined
       if (!Number.isSafeInteger(region.watermark) || events.at(-1)?.seq !== region.watermark || idx < 0 ||
-          !Number.isSafeInteger(nextRetained) || nextRetained <= region.end || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,digest=>loadOperationAt(home,agent.session.id,digest))) {
+          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,digest=>loadOperationAt(home,agent.session.id,digest))) {
         throw new LifecycleContractError('authorization frozen ordered scope unsupported')
       }
-      const boundary = { end: region.end, watermark: region.watermark, nextRetained }
+      const boundary = { end: region.end, watermark: region.watermark, nextRetained: emptyTail ? null : nextRetained, ...(emptyTail ? {allowNoRetained:true} : {}) }
       const deriveEventMessage = e => agent.session.deriveEventMessage(e)
       const controlRows = controlEntriesNow.map(({seq,text}) => ({seq,text}))
       const proof = prepareActionAuthorization({events,deriveEventMessage,boundary,controlRows})
@@ -1906,7 +1936,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       throw new Error('wsc: checkpoint_not_smaller')
     }
     if(elideUnusedProjection)telemetry.localProjectionElision={projectionElided:skipProjection,postLedgerBuilds}
-    this.#recordTelemetry(agent, {
+    WscCompactionEngine.#owner(this).#recordTelemetry(agent, {
       nosig: telemetry,
       control: telemetry.control,
       stateSnapshot: storedState,
@@ -1971,10 +2001,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         const regionTokens = Number.isFinite(input.shadowedTokenCount) ? input.shadowedTokenCount
           : measured?.agent === agent ? measured.tokens : Math.ceil(JSON.stringify(input.messages ?? []).length / 4)
         if (regionTokens < settings.selectionMinTokens) {
-          return this.#summarizeDeterministic(input, agent, settings, isCheckpointSource, continuity)
+          return WscCompactionEngine.#owner(this).#summarizeDeterministic.call(this, input, agent, settings, isCheckpointSource, continuity)
         }
       }
-      const selected = await this.#summarizeSelective(input, agent, signal, settings, isCheckpointSource, continuity)
+      const selected = await WscCompactionEngine.#owner(this).#summarizeSelective.call(this, input, agent, signal, settings, isCheckpointSource, continuity)
       if (selected !== null) return selected
       // A selective pass can legitimately return no usable quote (the model
       // returned nothing, or every quote was ambiguous). Throwing here turns
@@ -1992,7 +2022,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       ] }
     }
 
-    return this.#summarizeDeterministic(input, agent, settings, isCheckpointSource, continuity)
+    return WscCompactionEngine.#owner(this).#summarizeDeterministic.call(this, input, agent, settings, isCheckpointSource, continuity)
   }
 
   #summarizeDeterministic(input, agent, settings, isCheckpointSource, continuity, values = [], workState = null) {
@@ -2013,7 +2043,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       stateRows: settings.stateRows,
       dedupeCarriedState: settings.dedupeCarriedState,
     })
-    this.#recordTelemetry(agent, { control })
+    WscCompactionEngine.#owner(this).#recordTelemetry(agent, { control })
     if (!state || text.length === 0) throw new Error('wsc: state_required')
     assertCheckpointCeiling(text,settings.payload)
     if (byteLength(text) >= sourceBytes * 0.85) throw new Error('wsc: checkpoint_not_smaller')
@@ -2092,7 +2122,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       maxTokens: settings.selectionMaxTokens ?? MAX_SELECTION_TOKENS,
       fallbackReason: null,
     }
-    this.#recordTelemetry(agent, { selection })
+    WscCompactionEngine.#owner(this).#recordTelemetry(agent, { selection })
 
     const header = agent.session.requestHeader()?.config
     const provider = header?.provider ?? agent.options?.provider
@@ -2106,8 +2136,8 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const previousState = scopedSelection ? carryCheckpointState(continuity?.state, settings.stateRows) : null
     // H1/H3: the ledger's current entries lead the checkpoint, and the delta
     // since the last installed presentation tells the model what moved.
-    const ledger = this.#ledgerState(agent.session)
-    if (ledger !== null) this.#recordTelemetry(agent, { ledger: { refs: ledger.refs, changes: ledger.changes } })
+    const ledger = WscCompactionEngine.#owner(this).#ledgerState.call(this, agent.session)
+    if (ledger !== null) WscCompactionEngine.#owner(this).#recordTelemetry(agent, { ledger: { refs: ledger.refs, changes: ledger.changes } })
 
     // Mandatory content is priced before the model call: when control messages
     // and prior checkpoints already exceed the view budget, no safe checkpoint
@@ -2278,7 +2308,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     // it was given and drops appended fields (measured 0/3 runs emitted it).
     if (settings.state !== undefined && !selectionResult.state) {
       const gaps = buildVerificationState(input.messages)
-      const narrative = await this.#stateNarrative(agent, signal, settings, checkpoint.text, gaps, provider, model)
+      const narrative = await WscCompactionEngine.#owner(this).#stateNarrative.call(this, agent, signal, settings, checkpoint.text, gaps, provider, model)
       if (narrative.length > 0) {
         const withState = buildSelectiveCheckpoint(input, {
           ...buildOptions,
@@ -2302,7 +2332,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     assertCheckpointCeiling(checkpoint.text,settings.payload)
     selection.droppedAmbiguous = checkpoint.droppedAmbiguous
     selection.droppedFacts = checkpoint.droppedFacts
-    this.#recordTelemetry(agent, { control: checkpoint.control, payload: checkpoint.payload })
+    WscCompactionEngine.#owner(this).#recordTelemetry(agent, { control: checkpoint.control, payload: checkpoint.payload })
 
     this.ctx.logger.info(
       `wsc selective checkpoint: ${checkpoint.selectedCount} quotes ` +
