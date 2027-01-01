@@ -1,4 +1,4 @@
-import {OBJECT_MODE,readObjectSnapshot,prepareObjectTurn,applyObjectReply} from './lib/work-object-snapshot.js'
+import {isObjectMode,readObjectSnapshot,prepareObjectTurn,applyObjectReply} from './lib/work-object-snapshot.js'
 import {proveLateCheckpointRows} from './lib/checkpoint-chronology.js'
 import { prepareToolDictionary } from './lib/writer-tool-dictionary.js'
 import {writerTextBlocks,admitStaticRulesFirst} from './lib/writer-prefix.js'
@@ -487,7 +487,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         // issued: same session, provider, model and summary digest. Anything
         // else is an unknown install and is reported rather than recorded.
         const packageDigest = sha256Hex(canonicalJson(Array.isArray(data.summary) ? data.summary : []))
-        const objectMode = settings?.researchWorkState === OBJECT_MODE
+        const objectMode = isObjectMode(settings?.researchWorkState)
         const st = objectMode && Number.isSafeInteger(event.seq) && event.seq > 0 ? eventAt(session,event.seq-1) : null
         const operation = objectMode
           ? (st?.type === 'compaction/start' && st.seq === event.seq-1 && st.data?.compactionId === data.compactionId
@@ -1039,7 +1039,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const events = sessionEvents(agent.session)
     const throughSeq = events.length === 0 ? 0 : events[events.length - 1].seq
     const packageDigest = sha256Hex(canonicalJson(blocks))
-    const objectMode = checkpoint.wsc?.objectSnapshot?.version === 1
+    const objectMode = [1,2].includes(checkpoint.wsc?.objectSnapshot?.version)
     const start = objectMode ? events.at(-1) : null
     if (objectMode && (start?.type !== 'compaction/start' || typeof start.data?.compactionId !== 'string' ||
         !start.data.compactionId)) throw new Error('work_object_native_start_required')
@@ -1084,7 +1084,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const rows = region.rows
     const lifecycleMode = settings.nosigLifecycleActions === true
     const authorizationMode = settings.nosigAuthorizationSources === true
-    if (settings.researchWorkState === OBJECT_MODE && (!lifecycleMode || !authorizationMode)) throw new LifecycleContractError('research work objects require lifecycle and authorization checks')
+    if (isObjectMode(settings.researchWorkState) && (!lifecycleMode || !authorizationMode)) throw new LifecycleContractError('research work objects require lifecycle and authorization checks')
     if (authorizationMode && !lifecycleMode) throw new LifecycleContractError('authorization sources require lifecycle')
 
     const messages = input.messages.filter((message) => message.role !== 'system')
@@ -1138,8 +1138,8 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       const idx = nodes.indexOf(region.end), nextRetained = nodes[idx+1]
       const emptyTail = region.emptyManualTail === true && idx === nodes.length-1 && nextRetained === undefined
       if (!Number.isSafeInteger(region.watermark) || events.at(-1)?.seq !== region.watermark || idx < 0 ||
-          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,(key,seq,id)=>settings.researchWorkState===OBJECT_MODE
-            ?loadOperationForStart(home,agent.session.id,key,seq,id):loadOperationAt(home,agent.session.id,key),settings.researchWorkState===OBJECT_MODE)) {
+          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,(key,seq,id)=>isObjectMode(settings.researchWorkState)
+            ?loadOperationForStart(home,agent.session.id,key,seq,id):loadOperationAt(home,agent.session.id,key),isObjectMode(settings.researchWorkState))) {
         throw new LifecycleContractError('authorization frozen ordered scope unsupported')
       }
       const boundary = { end: region.end, watermark: region.watermark, nextRetained: emptyTail ? null : nextRetained, ...(emptyTail ? {allowNoRetained:true} : {}) }
@@ -1346,9 +1346,9 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           .map((block) => block.text)
           .join('')
       }
-      if (settings.researchWorkState === OBJECT_MODE) {
+      if (isObjectMode(settings.researchWorkState)) {
         const prior = readObjectSnapshot(agent.session, rows,
-          (key,seq,id) => loadOperationForStart(home, agent.session.id, key,seq,id), hasPriorCheckpoint)
+          (key,seq,id) => loadOperationForStart(home, agent.session.id, key,seq,id), hasPriorCheckpoint, settings.researchWorkState)
         if (!['cite','literal'].includes(settings.nosigVerification)) throw new LifecycleContractError('research work objects require literal or cite verification')
         const turn = prepareObjectTurn({rows, prior, controls: controlEntriesNow, hostFacts: authorizationContext.hostBlock,
           getOriginal: n => { const e = eventAt(agent.session,n); return e && agent.session.deriveEventMessage(e) },
@@ -1359,7 +1359,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           assertCheckpointCeiling(result.text, policy)
           if (signal?.aborted) throw new LlmError('wsc compaction cancelled; history kept', 'ABORTED')
           Object.assign(telemetry,{segments:1,accepted:result.metrics.objects,usage:{...extractionUsage},objectState:result.metrics})
-          WscCompactionEngine.#owner(this).#recordTelemetry(agent,{nosig:telemetry,stateSnapshot:result.state,strategy:OBJECT_MODE,throughSeq:region.end})
+          WscCompactionEngine.#owner(this).#recordTelemetry(agent,{nosig:telemetry,stateSnapshot:result.state,strategy:settings.researchWorkState,throughSeq:region.end})
           writeStatus(agent.session.id,{phase:'prepared',fromTokens:regionTokens,
             toTokens:summaryTokens(this.ctx.tokenMeter,[{type:'text',text:result.text}]),segmentsDone:1,segmentsTotal:1,accepted:result.metrics.objects,gaps:0})
           return {summary:[{type:'text',text:result.text}],state:result.state,nextState:result.nextState,authorizationContract:true,
@@ -1368,7 +1368,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         } finally {
           // Only usage is independently durable. No candidate object is written to
           // a separate current-state journal; the native confirmation binds it.
-          journal.append({op:'usage',usage:{...extractionUsage},segments:1,researchWorkState:OBJECT_MODE})
+          journal.append({op:'usage',usage:{...extractionUsage},segments:1,researchWorkState:settings.researchWorkState})
         }
       }
       // One call is the normal path; the segmented pass is the fallback for a

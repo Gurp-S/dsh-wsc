@@ -136,3 +136,34 @@ test('one real journal: nested native frames with identical content, later ready
    assert.throws(()=>readObjectSnapshot(s,rows,exact,true),/confirmed matching/)
  }finally{rmSync(home,{recursive:true,force:true})}
 })
+
+import {FIELD_MODE,FIELD_PROMPT} from '../lib/work-object-snapshot.js'
+test('v2 bound independent exact fields render unambiguously and keep without rewriting',()=>{
+ const f=fixture(),prior=readObjectSnapshot({},[],()=>null,false,FIELD_MODE)
+ const a=apply(f.turn(prior,[[1,user('Open inspection for north.')],[2,tool('Seal [A  B]; approval [A B]; verified v1.')]]),{set:[
+  ['seal','fact',['original seal','A  B'],[2]],['approval','fact',['approval code','A B'],[2]],
+  ['verification','done',['last verified version','v1'],[2]],['scope','open','Open inspection for north.',[1]]
+ ]})
+ assert.equal(a.snapshot.version,2);assert.equal(a.metrics.fields,3);assert(a.text.includes('"original seal":"A\\u0020\\u0020B"'))
+ assert(a.text.includes('"approval code":"A B"'))
+ const json=a.text.match(/\{"original seal":[^\n]+\}/)[0];assert.equal(JSON.parse(json)['original seal'],'A  B')
+ assertCheckpointState({state:a.state,summary:[{type:'text',text:a.text}],authorizationContract:true,nextState:a.nextState})
+ const n=nativeEvidence(a),s=readObjectSnapshot(n.session,n.rows,n.load,true,FIELD_MODE);assert.deepEqual(s,a.snapshot)
+ assert.throws(()=>readObjectSnapshot(n.session,n.rows,n.load,true),/confirmed matching/)
+ const next=f.turn(s,[[8,user('Stop inspection, reporting only.')],[9,tool('Verified v2.')]])
+ assert.equal(next.blocks[0].text,FIELD_PROMPT)
+ const b=apply(next,{keep:['seal','approval'],set:[['scope','open','Stop inspection, reporting only.',[8]],['verification','done',['last verified version','v2'],[9]]]})
+ assert.equal(b.metrics.keptFields,2)
+ assert.deepEqual(b.snapshot.objects.filter(x=>['seal','approval'].includes(x[0])),a.snapshot.objects.filter(x=>['seal','approval'].includes(x[0])))
+ assert(!b.text.includes('"last verified version":"v1"'));assert(b.text.includes('"last verified version":"v2"'))
+ assert(b.text.includes('Stop inspection, reporting only.'));assert.equal(b.state.next.length,0)
+ assertCheckpointState({state:b.state,summary:[{type:'text',text:b.text}],authorizationContract:true,nextState:b.nextState})
+})
+test('v2 exact field rejects altered values and falsely bound citations while v1 unchanged',()=>{
+ const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,FIELD_MODE),[[1,user('Preserve exact value [X  Y].')],[2,tool('Other [X Y].')]])
+ assert.throws(()=>apply(t,{set:[['seal','fact',['seal','X Y'],[1]]],inactive:[]}),/unsupported exact field value/)
+ const r=apply(t,{set:[['seal','fact',['seal','X  Y'],[1]],['other','fact',['other','X Y'],[2]]]})
+ for(const x of r.snapshot.objects)assert.equal(typeof x[2][1],'string')
+ const t1=f.turn(empty(),[[1,user('Preserve exact value [X  Y].')]])
+ assert.throws(()=>apply(t1,{set:[['seal','fact',['seal','X  Y'],[1]]]}),/invalid object body/)
+})

@@ -312,7 +312,7 @@ export function resolveWscSettings(config = {}) {
     minReclaimRatio: clamp(options.minReclaimRatio, 0, 1, 0.15),
     selection: options.selection === 'basic' || options.selection === 'deterministic' ? options.selection : 'selective',
     strategy: options.strategy === 'selection' ? 'selection' : 'nosig',
-    researchWorkState: options.researchWorkState === 'object-snapshot-v1' ? 'object-snapshot-v1' : 'off',
+    researchWorkState: ['object-snapshot-v1','object-fields-v2'].includes(options.researchWorkState) ? options.researchWorkState : 'off',
     nosigVerification: ['cite', 'quote'].includes(options.nosigVerification)
       ? options.nosigVerification : 'literal',
     // A relation without a declared key cannot be folded, and folding is the
