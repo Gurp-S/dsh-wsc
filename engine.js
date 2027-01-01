@@ -38,7 +38,7 @@ import {
   preservePriorOpenScope, renderCheckpointState,
 } from './lib/checkpoint-state.js'
 import { sha256Hex } from './lib/excerpts.js'
-import { confirm as confirmInstall, loadOperationAt, recordOperation } from './lib/publication.js'
+import { confirm as confirmInstall, loadOperationAt, loadOperationForStart, recordOperation } from './lib/publication.js'
 import { ResourceIO } from './lib/resources.js'
 import { UnderstandingStore } from './lib/understanding.js'
 import { currentEntries } from './lib/state-view.js'
@@ -487,7 +487,12 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         // issued: same session, provider, model and summary digest. Anything
         // else is an unknown install and is reported rather than recorded.
         const packageDigest = sha256Hex(canonicalJson(Array.isArray(data.summary) ? data.summary : []))
-        const operation = loadOperationAt(home, session.id, packageDigest)
+        const objectMode = settings?.researchWorkState === OBJECT_MODE
+        const st = objectMode && Number.isSafeInteger(event.seq) && event.seq > 0 ? eventAt(session,event.seq-1) : null
+        const operation = objectMode
+          ? (st?.type === 'compaction/start' && st.seq === event.seq-1 && st.data?.compactionId === data.compactionId
+              ? loadOperationForStart(home, session.id, packageDigest, st.seq, data.compactionId) : undefined)
+          : loadOperationAt(home, session.id, packageDigest)
         const inMemory = this.#telemetry.get(session.id)
         if (inMemory !== undefined) this.#telemetry.delete(session.id)
         // A replayed event or a restarted engine has no in-memory telemetry;
@@ -1034,6 +1039,10 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const events = sessionEvents(agent.session)
     const throughSeq = events.length === 0 ? 0 : events[events.length - 1].seq
     const packageDigest = sha256Hex(canonicalJson(blocks))
+    const objectMode = checkpoint.wsc?.objectSnapshot?.version === 1
+    const start = objectMode ? events.at(-1) : null
+    if (objectMode && (start?.type !== 'compaction/start' || typeof start.data?.compactionId !== 'string' ||
+        !start.data.compactionId)) throw new Error('work_object_native_start_required')
     try {
       recordOperation(home, sessionId, {
         id: packageDigest,
@@ -1044,6 +1053,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           provider: checkpoint.provider,
           model: checkpoint.model,
           throughSeq,
+          ...(objectMode ? {nativeCompactionId:start.data.compactionId} : {}),
           packageDigest,
           stateDigest: digest(checkpoint.state),
           judgments: Array.isArray(checkpoint.judgments) ? checkpoint.judgments : [],
@@ -1128,7 +1138,8 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       const idx = nodes.indexOf(region.end), nextRetained = nodes[idx+1]
       const emptyTail = region.emptyManualTail === true && idx === nodes.length-1 && nextRetained === undefined
       if (!Number.isSafeInteger(region.watermark) || events.at(-1)?.seq !== region.watermark || idx < 0 ||
-          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,digest=>loadOperationAt(home,agent.session.id,digest),settings.researchWorkState===OBJECT_MODE)) {
+          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,(key,seq,id)=>settings.researchWorkState===OBJECT_MODE
+            ?loadOperationForStart(home,agent.session.id,key,seq,id):loadOperationAt(home,agent.session.id,key),settings.researchWorkState===OBJECT_MODE)) {
         throw new LifecycleContractError('authorization frozen ordered scope unsupported')
       }
       const boundary = { end: region.end, watermark: region.watermark, nextRetained: emptyTail ? null : nextRetained, ...(emptyTail ? {allowNoRetained:true} : {}) }
@@ -1337,7 +1348,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       }
       if (settings.researchWorkState === OBJECT_MODE) {
         const prior = readObjectSnapshot(agent.session, rows,
-          key => loadOperationAt(home, agent.session.id, key), hasPriorCheckpoint)
+          (key,seq,id) => loadOperationForStart(home, agent.session.id, key,seq,id), hasPriorCheckpoint)
         if (!['cite','literal'].includes(settings.nosigVerification)) throw new LifecycleContractError('research work objects require literal or cite verification')
         const turn = prepareObjectTurn({rows, prior, controls: controlEntriesNow, hostFacts: authorizationContext.hostBlock,
           getOriginal: n => { const e = eventAt(agent.session,n); return e && agent.session.deriveEventMessage(e) },

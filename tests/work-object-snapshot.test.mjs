@@ -98,3 +98,41 @@ test('multiline, tab and edge spaces round-trip through the native single-line v
   assert.equal(JSON.parse(r.text.slice(at+'JSON string: '.length)),text)
   assert.equal(r.snapshot.objects[0][2],text)
 })
+
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {loadOperationAt,loadOperationForStart,recordOperation} from '../lib/publication.js'
+import {proveLateCheckpointRows} from '../lib/checkpoint-chronology.js'
+
+test('one real journal: nested native frames with identical content, later ready, replay and exact-generation negative states',()=>{
+ const home=mkdtempSync(join(tmpdir(),'wsc-generation-'))
+ try{
+   const source=fixture(),res=apply(source.turn(empty(),[[1,user('A stable item.')]]),{set:[['item','open','A stable item.',[1]]]})
+   const base=nativeEvidence(res), summary=base.events[21].data.summary, key=digest(summary)
+   const sid=base.session.id, events={}, msgs=new Map
+   for(const n of [1,4,5])events[n]={seq:n,type:'user/message'}
+   const put=(n,c,refs,state)=>{
+     const ev=structuredClone(base.events), m=structuredClone(base.message)
+     m.source.compactionId=c;const rg={start:refs[0],end:refs.at(-1)}
+     for(const [i,v] of Object.entries(ev)){v.seq=n+(Number(i)-20);if(v.data)v.data.compactionId=c;events[v.seq]=v}
+     Object.assign(events[n+1].data,{shadowedSeqs:refs,shadowedRange:rg})
+     Object.assign(events[n+2],{surfaceOp:{op:'replace',startSeq:rg.start,endSeq:rg.end},sourceEventSeqs:[n,n+1,...refs]});msgs.set(n+2,m)
+     const op=structuredClone(base.op);Object.assign(op.package,{nativeCompactionId:c,throughSeq:n});op.receipt.installedThrough=n;op.state=state
+     recordOperation(home,sid,op);return op
+   }
+   const s={id:sid,eventAt:n=>events[n],deriveEventMessage:e=>msgs.get(e.seq)}
+   put(10,'first',[1,4],'confirmed');const two=put(20,'second',[12,5],'confirmed')
+   const rows=[{seq:22,message:msgs.get(22)}], old=k=>loadOperationAt(home,sid,k), exact=(...args)=>loadOperationForStart(home,sid,...args)
+   assert.equal(proveLateCheckpointRows(s,rows,5,23,old,true),false)
+   assert.equal(proveLateCheckpointRows(s,rows,5,23,exact,true),true)
+   const later={...two,state:'ready',receipt:undefined,package:{...two.package,throughSeq:30,nativeCompactionId:'aborted'}}
+   recordOperation(home,sid,later)
+   assert.equal(old(key).state,'ready');assert.equal(exact(key,30,'aborted').state,'ready');assert.equal(exact(key,10,'second'),undefined)
+   assert.deepEqual(readObjectSnapshot(s,rows,exact,true),res.snapshot)
+   assert.equal(proveLateCheckpointRows(s,rows,5,23,exact,true),true)
+   recordOperation(home,sid,{...two,state:'recovery_required'})
+   assert.equal(proveLateCheckpointRows(s,rows,5,23,exact,true),false)
+   assert.throws(()=>readObjectSnapshot(s,rows,exact,true),/confirmed matching/)
+ }finally{rmSync(home,{recursive:true,force:true})}
+})
