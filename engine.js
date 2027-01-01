@@ -1352,7 +1352,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
         if (!['cite','literal'].includes(settings.nosigVerification)) throw new LifecycleContractError('research work objects require literal or cite verification')
         const turn = prepareObjectTurn({rows, prior, controls: controlEntriesNow, hostFacts: authorizationContext.hostBlock,
           getOriginal: n => { const e = eventAt(agent.session,n); return e && agent.session.deriveEventMessage(e) },
-          softBytes: budget, limit: singleLimit})
+          softBytes: budget, limit: singleLimit,mode:settings.researchWorkState})
         try {
           const raw = await callLedger(turn.blocks, {maxTokens:settings.nosigSingleMaxTokens}, settings.nosigMapReasoningEffort)
           const result = applyObjectReply(turn, raw, authorizeNext, {hardBytes:policy.maxChars, sourceBytes, verification:settings.nosigVerification})

@@ -13,13 +13,13 @@ const reply=(v={})=>JSON.stringify({keep:[],set:[],drop:[],inactive:[],next:'non
 const audit=()=>{throw Error('unexpected action audit')}
 function fixture(){
   const originals=new Map(),controls=[]
-  return { originals, controls, turn(prior,newEntries) {
+  return { originals, controls, turn(prior,newEntries,mode) {
     for(const [seq,m] of newEntries) {
       originals.set(seq,m)
       if(m.role==='user')controls.push({seq,text:m.content[0].text})
     }
     return prepareObjectTurn({rows:newEntries.map(([seq,message])=>({seq,message})),prior,controls,
-      getOriginal:n=>originals.get(n),softBytes:5000,limit:140000})
+      getOriginal:n=>originals.get(n),softBytes:5000,limit:140000,mode})
   }}
 }
 const apply=(turn,v,auth=audit)=>applyObjectReply(turn,reply(v),auth,policy)
@@ -166,4 +166,37 @@ test('v2 exact field rejects altered values and falsely bound citations while v1
  for(const x of r.snapshot.objects)assert.equal(typeof x[2][1],'string')
  const t1=f.turn(empty(),[[1,user('Preserve exact value [X  Y].')]])
  assert.throws(()=>apply(t1,{set:[['seal','fact',['seal','X  Y'],[1]]]}),/invalid object body/)
+})
+
+import {DELTA_MODE,DELTA_PROMPT} from '../lib/work-object-snapshot.js'
+test('v3 first prompt equals v2, then explicit rest equals exhaustive keep, with revoke and exact source identity',()=>{
+ const v2=fixture(),v3=fixture(),rows=[[1,user('Inspect north.')],[2,tool('Stable ID [A  B]; verified old revision 17.')]]
+ const t2=v2.turn(readObjectSnapshot({},[],()=>null,false,FIELD_MODE),rows,FIELD_MODE)
+ const t3=v3.turn(readObjectSnapshot({},[],()=>null,false,DELTA_MODE),rows,DELTA_MODE)
+ assert.deepEqual(t3.blocks,t2.blocks);assert.equal(t3.delta,false)
+ const seed={set:[['code','fact',['stable ID','A  B'],[2]],['verified','done',['last verified revision','17'],[2]],['scope','open','Inspect north.',[1]],['target','fact',['target','north'],[1]]],next:[{req:1,authReq:1,text:'Inspect north'}]}
+ const allow=()=>({allow:true,findings:[{req:1,authReq:1,sourceSeq:1,status:'no-cancelled-authorization-proved'}]})
+ const a2=apply(t2,seed,allow),a3=apply(t3,seed,allow);assert.deepEqual(a2.snapshot,a3.snapshot);assert.equal(a2.text,a3.text)
+ const m=nativeEvidence(a3),confirmed=readObjectSnapshot(m.session,m.rows,m.load,true,DELTA_MODE)
+ const changes=[[6,user('Cancel inspection. South is now the target; report only. Drop the old target.')]]
+ const now2=v2.turn(a2.snapshot,changes,FIELD_MODE),now3=v3.turn(confirmed,changes,DELTA_MODE)
+ assert.equal(now3.blocks[0].text,DELTA_PROMPT);assert.equal(now3.delta,true)
+ const change={set:[['scope','open','Report only; inspection cancelled.',[6]],['target2','fact',['target','South'],[6]]],drop:['target'],next:'none'}
+ const b2=apply(now2,{...change,keep:['code','verified']}),b3=apply(now3,{...change,keep:'rest'})
+ assert.deepEqual(b2.snapshot,b3.snapshot);assert.deepEqual(b2.state,b3.state);assert.equal(b2.text,b3.text);assert.equal(b3.metrics.kept,2);assert.equal(b3.metrics.keptFields,2);assert(b3.metrics.confirmedRest)
+ assert(!b3.text.includes('"target":"north"'));assert.equal(b3.state.next.length,0)
+ assertCheckpointState({state:b3.state,summary:[{type:'text',text:b3.text}],authorizationContract:true,nextState:b3.nextState})
+})
+test('v3 rest is a fresh explicit confirmation, never an implicit fallback or permission',()=>{
+ const f=fixture(),seed=f.turn(readObjectSnapshot({},[],()=>null,false,DELTA_MODE),[[1,user('Report token [XX  YY].')]],DELTA_MODE)
+ assert.throws(()=>apply(seed,{keep:'rest',inactive:[1]}),/invalid complete change set/)
+ const a=apply(seed,{set:[['token','fact',['original token','XX  YY'],[1]]]})
+ const t=f.turn(a.snapshot,[[4,user('Cancel live reads. Report only.')]],DELTA_MODE)
+ assert.throws(()=>apply(t,{keep:[],inactive:[4]}),/invalid complete change set/)
+ assert.throws(()=>apply(t,{keep:'all',inactive:[4]}),/invalid complete change set/)
+ assert.throws(()=>apply(t,{keep:'rest',drop:['not-real'],inactive:[4]}),/unknown drop/)
+ assert.throws(()=>apply(t,{keep:'rest',set:[['token','fact',['original token','XX YY'],[1]]],inactive:[4]}),/unsupported exact field/)
+ const r=apply(t,{keep:'rest',set:[['scope','open','Cancel live reads. Report only.',[4]]]})
+ assert.deepEqual(r.snapshot.objects.find(x=>x[0]==='token'),a.snapshot.objects[0])
+ assert.equal(r.state.next.length,0)
 })
