@@ -1,3 +1,4 @@
+import {OBJECT_MODE,readObjectSnapshot,prepareObjectTurn,applyObjectReply} from './lib/work-object-snapshot.js'
 import {proveLateCheckpointRows} from './lib/checkpoint-chronology.js'
 import { prepareToolDictionary } from './lib/writer-tool-dictionary.js'
 import {writerTextBlocks,admitStaticRulesFirst} from './lib/writer-prefix.js'
@@ -1073,10 +1074,11 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
     const rows = region.rows
     const lifecycleMode = settings.nosigLifecycleActions === true
     const authorizationMode = settings.nosigAuthorizationSources === true
+    if (settings.researchWorkState === OBJECT_MODE && (!lifecycleMode || !authorizationMode)) throw new LifecycleContractError('research work objects require lifecycle and authorization checks')
     if (authorizationMode && !lifecycleMode) throw new LifecycleContractError('authorization sources require lifecycle')
 
     const messages = input.messages.filter((message) => message.role !== 'system')
-    const { sourceBytes, budget } = checkpointBudget(messages, { payload: settings.payload })
+    const { sourceBytes, budget, policy } = checkpointBudget(messages, { payload: settings.payload })
 
     const header = agent.session.requestHeader()?.config
     const provider = header?.provider ?? agent.options?.provider
@@ -1126,7 +1128,7 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
       const idx = nodes.indexOf(region.end), nextRetained = nodes[idx+1]
       const emptyTail = region.emptyManualTail === true && idx === nodes.length-1 && nextRetained === undefined
       if (!Number.isSafeInteger(region.watermark) || events.at(-1)?.seq !== region.watermark || idx < 0 ||
-          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,digest=>loadOperationAt(home,agent.session.id,digest))) {
+          (!emptyTail && (!Number.isSafeInteger(nextRetained) || nextRetained <= region.end)) || !proveLateCheckpointRows(agent.session,region.rows,region.end,region.watermark,digest=>loadOperationAt(home,agent.session.id,digest),settings.researchWorkState===OBJECT_MODE)) {
         throw new LifecycleContractError('authorization frozen ordered scope unsupported')
       }
       const boundary = { end: region.end, watermark: region.watermark, nextRetained: emptyTail ? null : nextRetained, ...(emptyTail ? {allowNoRetained:true} : {}) }
@@ -1332,6 +1334,31 @@ export default class WscCompactionEngine extends BasicCompactionEngine {
           .filter((block) => block.type === 'text')
           .map((block) => block.text)
           .join('')
+      }
+      if (settings.researchWorkState === OBJECT_MODE) {
+        const prior = readObjectSnapshot(agent.session, rows,
+          key => loadOperationAt(home, agent.session.id, key), hasPriorCheckpoint)
+        if (!['cite','literal'].includes(settings.nosigVerification)) throw new LifecycleContractError('research work objects require literal or cite verification')
+        const turn = prepareObjectTurn({rows, prior, controls: controlEntriesNow, hostFacts: authorizationContext.hostBlock,
+          getOriginal: n => { const e = eventAt(agent.session,n); return e && agent.session.deriveEventMessage(e) },
+          softBytes: budget, limit: singleLimit})
+        try {
+          const raw = await callLedger(turn.blocks, {maxTokens:settings.nosigSingleMaxTokens}, settings.nosigMapReasoningEffort)
+          const result = applyObjectReply(turn, raw, authorizeNext, {hardBytes:policy.maxChars, sourceBytes, verification:settings.nosigVerification})
+          assertCheckpointCeiling(result.text, policy)
+          if (signal?.aborted) throw new LlmError('wsc compaction cancelled; history kept', 'ABORTED')
+          Object.assign(telemetry,{segments:1,accepted:result.metrics.objects,usage:{...extractionUsage},objectState:result.metrics})
+          WscCompactionEngine.#owner(this).#recordTelemetry(agent,{nosig:telemetry,stateSnapshot:result.state,strategy:OBJECT_MODE,throughSeq:region.end})
+          writeStatus(agent.session.id,{phase:'prepared',fromTokens:regionTokens,
+            toTokens:summaryTokens(this.ctx.tokenMeter,[{type:'text',text:result.text}]),segmentsDone:1,segmentsTotal:1,accepted:result.metrics.objects,gaps:0})
+          return {summary:[{type:'text',text:result.text}],state:result.state,nextState:result.nextState,authorizationContract:true,
+            provider,model,usage:{inputTokens:extractionUsage.inputTokens,outputTokens:extractionUsage.outputTokens,cacheReadTokens:extractionUsage.cacheReadTokens},
+            wsc:{objectSnapshot:result.snapshot,telemetry:{nosig:telemetry}}}
+        } finally {
+          // Only usage is independently durable. No candidate object is written to
+          // a separate current-state journal; the native confirmation binds it.
+          journal.append({op:'usage',usage:{...extractionUsage},segments:1,researchWorkState:OBJECT_MODE})
+        }
       }
       // One call is the normal path; the segmented pass is the fallback for a
       // region the window cannot hold, or for an answer that produced nothing.

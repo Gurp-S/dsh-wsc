@@ -1,0 +1,100 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readObjectSnapshot, prepareObjectTurn, applyObjectReply } from '../lib/work-object-snapshot.js'
+import { assertCheckpointState } from '../lib/checkpoint-state.js'
+import { digest } from '../lib/evidence.js'
+import { scopeLedger } from '../lib/ledger-scope.js'
+
+const policy={hardBytes:12000,sourceBytes:28000,verification:'literal'}
+const empty=()=>readObjectSnapshot({},[],()=>null)
+const user=text=>({role:'user',source:{kind:'user'},content:[{type:'text',text}]})
+const tool=(text,error=false)=>({role:'tool',source:{kind:'tool',callId:'check'},toolCallId:'check',isError:error,content:[{type:'text',text}]})
+const reply=(v={})=>JSON.stringify({keep:[],set:[],drop:[],inactive:[],next:'none',...v})
+const audit=()=>{throw Error('unexpected action audit')}
+function fixture(){
+  const originals=new Map(),controls=[]
+  return { originals, controls, turn(prior,newEntries) {
+    for(const [seq,m] of newEntries) {
+      originals.set(seq,m)
+      if(m.role==='user')controls.push({seq,text:m.content[0].text})
+    }
+    return prepareObjectTurn({rows:newEntries.map(([seq,message])=>({seq,message})),prior,controls,
+      getOriginal:n=>originals.get(n),softBytes:5000,limit:140000})
+  }}
+}
+const apply=(turn,v,auth=audit)=>applyObjectReply(turn,reply(v),auth,policy)
+function nativeEvidence(result) {
+  const summary=[{type:'text',text:result.text}],id=digest(summary),sessionId='synthetic',model='fixed',provider='local'
+  const message={role:'user',source:{kind:'compact-checkpoint',compactionId:'C'},content:[{type:'text',text:'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-summary>'},...summary,{type:'text',text:'</compacted-summary>'}]}
+  const events={20:{seq:20,type:'compaction/start',data:{compactionId:'C'}},21:{seq:21,type:'compaction/summary',data:{compactionId:'C',provider,model,shadowedSeqs:[4],shadowedRange:{start:4,end:4},summary}},
+    22:{seq:22,type:'user/message',surfaceOp:{op:'replace',startSeq:4,endSeq:4},sourceEventSeqs:[20,21,4]},23:{seq:23,type:'compaction/end',data:{compactionId:'C'}}}
+  const pkg={packageDigest:id,sessionId,model,provider,throughSeq:20,stateDigest:digest(result.state),wsc:{objectSnapshot:result.snapshot}}
+  const receipt={operationId:id,packageDigest:id,sessionId,provider,model,installedThrough:20,stateDigest:pkg.stateDigest,receiver:'session-log',evidenceAccessible:true}
+  const op={id,state:'confirmed',package:pkg,receipt}
+  return {message,events,session:{id:sessionId,eventAt:n=>events[n],deriveEventMessage:()=>message},rows:[{seq:22,message}],load:()=>op,op}
+}
+test('paired lexical counterexample: keep both working objects in full, never as retrieval-only hints',()=>{
+  const f=fixture(),prefix='The last completed sample carried this exact artifact: '
+  const one=prefix+'FRONTEND aa77',two=prefix+'BACKEND bb42'
+  const legacy=scopeLedger([{kind:'fact',text:one,seq:3},{kind:'fact',text:two,seq:4}],{controls:['继续'],scopeSeq:12})
+  assert.equal(legacy.active.length,1)
+  const turn=f.turn(empty(),[[3,tool(one)],[4,tool(two)],[12,user('继续')]])
+  const r=apply(turn,{set:[['front','fact',one,[3]],['back','fact',two,[4]]],inactive:[12]})
+  for(const text of [one,two])assert.equal(r.text.split(text).length,2)
+  assertCheckpointState({state:r.state,summary:[{type:'text',text:r.text}],authorizationContract:true,nextState:r.nextState})
+})
+test('10 successive replacements: isolated identity, re-open, verified target versus requested target, global revoke, and exact characters',()=>{
+  const f=fixture(),left='A  B',right='A B';let s=empty(),keepCount=0,responses=0
+  for(let k=1;k<=10;k++){
+    const i=k*10, msg=k===10?'Stop all work. Only report the preserved results.':k===4?'Reopen the build. Target 23 is unverified.':'Record this checkpoint.'
+    const opts={keep:s.objects.map(o=>o[0]),inactive:[i]}, sources=[[i,user(msg)]]
+    if(k===1){
+      sources.push([i+1,tool('Verified target 17; exact labels: '+left+' and '+right+'.')])
+      opts.set=[['lastCheck','done','Verified target 17.',[i+1]],['left','fact','Left label "'+left+'".',[i+1]],['right','fact','Right label "'+right+'".',[i+1]]]
+    }else if(k===4){opts.set=[['build','open','Target 23 is unverified; reopen the build.',[i]]];opts.inactive=[]}
+    else if(k===6){sources.push([i+1,tool('Verified target 23.')]);opts.set=[['lastCheck','done','Verified target 23.',[i+1]]];opts.drop=['build'];opts.keep=opts.keep.filter(id=>!['build','lastCheck'].includes(id))}
+    else if(k===10){opts.set=[['scope','open','Stop all work. Only report the preserved results.',[i]]];opts.drop=['right'];opts.keep=opts.keep.filter(id=>id!=='right');opts.inactive=[]}
+    const turn=f.turn(s,sources), raw=reply(opts),r=apply(turn,opts)
+    if(k>1){assert(!raw.includes(left));assert.equal(turn.blocks[1].text.split(left).length,2)}
+    for(const obj of r.snapshot.objects)assert.equal(r.text.split(obj[2]).length,2)
+    assert(r.text.includes(left));assert(!r.state.next.length);keepCount+=r.metrics.kept
+    if(k>=6)assert(!r.text.includes('target 17'));if(k===10)assert(!r.text.includes('Right label'))
+    assertCheckpointState({state:r.state,summary:[{type:'text',text:r.text}],authorizationContract:true,nextState:r.nextState})
+    // Reopen from a confirmed publication only, not an in-memory previous reply.
+    const e=nativeEvidence(r);s=readObjectSnapshot(e.session,e.rows,e.load,true);responses++
+  }
+  assert.equal(responses,10);assert(keepCount>20)
+})
+test('cannot implicitly keep a prior object, confuse equal values, inherit actions or fabricate sources',()=>{
+  const f=fixture(),t1=f.turn(empty(),[[4,user('Read both samples. value 17.')]])
+  const action={req:1,authReq:1,text:'Read samples'}
+  const a=apply(t1,{set:[['front','fact','Value 17',[4]],['back','fact','Value 17',[4]]],next:[action]},
+    ()=>({allow:true,findings:[{req:1,authReq:1,sourceSeq:4,status:'no-cancelled-authorization-proved'}]}))
+  assert.equal(a.state.next.length,1)
+  const t=f.turn(a.snapshot,[[6,user('Cancel both. Read only the summary.')]])
+  assert(!t.blocks[1].text.includes('Read samples'))
+  assert.throws(()=>apply(t,{drop:['front'],inactive:[6]}),/undecided/)
+  const b=apply(t,{drop:['front','back'],set:[['scope','open','Read only the summary.',[6]]]})
+  assert.equal(b.state.next.length,0);assert(!b.text.includes('Value 17'))
+  assert.throws(()=>apply(t1,{set:[['x','fact','17',[999]]]}),/citation/)
+  assert.throws(()=>apply(t1,{next:[action]},()=>({allow:false,findings:[]})),/authorization/)
+})
+test('failed receipt, source drift, partial disclosure and over-budget candidate do not publish',()=>{
+  const f=fixture(),t=f.turn(empty(),[[1,user('Inspect')],[2,tool('Result ERR',true)]])
+  assert.throws(()=>apply(t,{set:[['v','done','Result ERR',[2]]],inactive:[1]}),/successful tool/)
+  const v={set:[['v','open','Inspect exact values.',[1]]]},a=apply(t,v),n=nativeEvidence(a)
+  assert.throws(()=>applyObjectReply(t,reply(v),audit,{...policy,hardBytes:20}),/hard budget/)
+  assert.throws(()=>readObjectSnapshot(n.session,[],n.load,true),/not on selected surface/)
+  n.op.state='ready';assert.throws(()=>readObjectSnapshot(n.session,n.rows,n.load,true),/confirmed matching/)
+  n.op.state='confirmed';n.op.receipt.installedThrough=19;assert.throws(()=>readObjectSnapshot(n.session,n.rows,n.load,true),/binding_mismatch/)
+  f.originals.set(1,user('Changed source.'));assert.throws(()=>f.turn(a.snapshot,[[3,tool('new')]]),/source changed/)
+})
+
+
+test('multiline, tab and edge spaces round-trip through the native single-line view',()=>{
+  const text='  label="a  b"\n\tsecond line  ', f=fixture(),t=f.turn(empty(),[[2,tool(text)]])
+  const r=apply(t,{set:[['literal','fact',text,[2]]]})
+  const at=r.text.indexOf('JSON string: ');assert(at>0)
+  assert.equal(JSON.parse(r.text.slice(at+'JSON string: '.length)),text)
+  assert.equal(r.snapshot.objects[0][2],text)
+})
