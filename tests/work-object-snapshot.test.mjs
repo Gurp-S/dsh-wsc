@@ -200,3 +200,37 @@ test('v3 rest is a fresh explicit confirmation, never an implicit fallback or pe
  assert.deepEqual(r.snapshot.objects.find(x=>x[0]==='token'),a.snapshot.objects[0])
  assert.equal(r.state.next.length,0)
 })
+
+import {SOURCE_MODE,SOURCE_PROMPT} from '../lib/work-object-snapshot.js'
+import {annotateSourceSlots} from '../lib/work-source-slots.js'
+test('v4 source parts are reversible and independently address similar exact strings',()=>{
+ const raw='Original seal [Qq  R-2]; approval [Qq R-2]; artifact "Bundle/9  U"; gate「 Gate  A 」.'
+ const slots=new Map(),e=annotateSourceSlots({seq:6,role:'tool',blocks:[{text:raw}]},slots)
+ assert.equal(e.blocks[0].parts.map(x=>Array.isArray(x)?x[1]:x).join(''),raw)
+ assert.deepEqual([...slots].map(([id,v])=>[id,v.value]),[[1,'Qq  R-2'],[2,'Qq R-2'],[3,'Bundle/9  U'],[4,' Gate  A ']])
+ const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,SOURCE_MODE),[[1,user('Preserve the exact strings.')],[6,tool(raw)]],SOURCE_MODE)
+ assert.equal(t.blocks[0].text,SOURCE_PROMPT);assert.equal(t.slots.size,4)
+ const x=apply(t,{set:[['seal','fact',['original seal',1],[]],['approval','fact',['approval',2],[6]],['artifact','fact',['artifact',3],[6]],['gate','fact',['gate',4],[6]],['scope','open','Preserve the exact strings.',[1]]]})
+ assert.equal(x.metrics.selectedSourceSlots,4)
+ assert.deepEqual(x.snapshot.objects.find(r=>r[0]==='seal'),['seal','fact',['original seal','Qq  R-2'],[6]])
+ assert.deepEqual(x.snapshot.objects.find(r=>r[0]==='approval')[2],['approval','Qq R-2'])
+ assert(x.snapshot.objects.filter(r=>Array.isArray(r[2])).every(r=>typeof r[2][1]==='string'));assert(x.text.includes('"original seal":"Qq\\u0020\\u0020R-2"'))
+ assertCheckpointState({state:x.state,summary:[{type:'text',text:x.text}],authorizationContract:true,nextState:x.nextState})
+ const ev=nativeEvidence(x),prior=readObjectSnapshot(ev.session,ev.rows,ev.load,true,SOURCE_MODE)
+ const nt=f.turn(prior,[[9,user('Revoke the gate; report only.')],[10,tool('New gate [Gate  B] active.')]],SOURCE_MODE)
+ const y=apply(nt,{keep:['seal','approval','artifact'],set:[['gate','fact',['gate',1],[]],['scope','open','Report only; previous gate revoked.',[9]]]})
+ assert.equal(y.metrics.selectedSourceSlots,1);assert.equal(y.metrics.keptFields,3);assert(!y.text.includes('Gate\\u0020\\u0020A'))
+ assert.equal(y.state.next.length,0)
+})
+test('v4 exact references cannot be fabricated or rebound and ordinary v2 fields still work without a slot',()=>{
+ const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,SOURCE_MODE),[[2,tool('Ticket SV-86J. Seal [X  Y].')]],SOURCE_MODE)
+ assert.throws(()=>apply(t,{set:[['a','fact',['seal',9],[]]]}),/unknown exact source slot/)
+ assert.throws(()=>apply(t,{set:[['a','fact',['seal',1],[77]]]}),/unbound object citation/)
+ const valid=apply(t,{set:[['a','fact',['seal',1],[]],['b','fact',['ticket','SV-86J'],[2]]]})
+ assert.equal(valid.metrics.selectedSourceSlots,1);assert.deepEqual(valid.snapshot.objects[0][2],['seal','X  Y'])
+ t.originals.set(2,tool('Ticket SV-86J. Seal [X Y].'))
+ assert.throws(()=>apply(t,{set:[['a','fact',['seal',1],[]]]}),/exact source slot changed/)
+ const other=fixture(),noSlots=other.turn(readObjectSnapshot({},[],()=>null,false,SOURCE_MODE),[[3,tool('Unquoted ticket SV-86J.')]],SOURCE_MODE)
+ assert.equal(noSlots.blocks[0].text,FIELD_PROMPT);assert.equal(noSlots.slots.size,0)
+ assert.equal(apply(noSlots,{set:[['b','fact',['ticket','SV-86J'],[3]]]}).metrics.selectedSourceSlots,0)
+})
