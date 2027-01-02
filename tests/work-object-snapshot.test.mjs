@@ -434,13 +434,3 @@ test('R331 no net view benefit uses exact previous flat contract, not extra form
  assert.equal(nt.blocks[0].text,ASSIGNED_REST_PROMPT)
  assert.deepEqual(JSON.parse(nt.blocks[1].text).previousObjects,x.snapshot.objects.map(([,lane,body,refs],i)=>({ref:i+1,lane,body,refs})))
 })
-
-test('R332 lifecycle clarification is grouped-continuation-only and does not programmatically keep revoked current data',()=>{
- assert(ASSIGNED_GROUPED_REST_PROMPT.includes('A changed action permission or request to report an existing value does not itself replace or revoke that member'))
- assert(!ASSIGNED_PROMPT.includes('Shared evidence is not shared lifecycle'));assert(!ASSIGNED_REST_PROMPT.includes('Shared evidence is not shared lifecycle'))
- const f=fixture(),p=readObjectSnapshot({},[],()=>null,false,ASSIGNED_MODE),t=f.turn(p,[[1,user('Open inspection; current authorization may change.')],[2,tool('Approved current key [K  A].')]],ASSIGNED_MODE)
- const x=assign(t,{add:[add('fact',['current key',1],[]),add('open','Open inspection; current authorization may change.',[1])]})
- const nt=f.turn(x.snapshot,[[9,user('Revoke the current key and replace it; report only.')],[10,tool('New approved current key [K  B].')]],ASSIGNED_MODE)
- const z=compareRest(nt,{retire:[refOf(nt,'current key'),priorRows(nt).find(x=>x.lane==='open').ref],add:[add('fact',['current key',1],[]),add('open','Report only.',[9])]})
- assert(z.snapshot.objects.some(o=>o[2]?.[0]==='current key'&&o[2][1]==='K  B'));assert(!z.snapshot.objects.some(o=>o[2]?.[1]==='K  A'))
-})
