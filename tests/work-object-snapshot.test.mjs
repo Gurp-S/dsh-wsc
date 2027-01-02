@@ -201,16 +201,16 @@ test('v3 rest is a fresh explicit confirmation, never an implicit fallback or pe
  assert.equal(r.state.next.length,0)
 })
 
-import {SOURCE_MODE,SOURCE_PROMPT} from '../lib/work-object-snapshot.js'
+import {SOURCE_MODE} from '../lib/work-object-snapshot.js'
 import {annotateSourceSlots} from '../lib/work-source-slots.js'
-test('v4 source parts are reversible and independently address similar exact strings',()=>{
+test('v5 source text remains intact and independently address similar exact strings',()=>{
  const raw='Original seal [Qq  R-2]; approval [Qq R-2]; artifact "Bundle/9  U"; gate「 Gate  A 」.'
  const slots=new Map(),e=annotateSourceSlots({seq:6,role:'tool',blocks:[{text:raw}]},slots)
- assert.equal(e.blocks[0].parts.map(x=>Array.isArray(x)?x[1]:x).join(''),raw)
+ assert.equal(e.blocks[0].text,raw);assert.deepEqual(e.blocks[0].exactValues,[[1,'Qq  R-2'],[2,'Qq R-2'],[3,'Bundle/9  U'],[4,' Gate  A ']])
  assert.deepEqual([...slots].map(([id,v])=>[id,v.value]),[[1,'Qq  R-2'],[2,'Qq R-2'],[3,'Bundle/9  U'],[4,' Gate  A ']])
  const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,SOURCE_MODE),[[1,user('Preserve the exact strings.')],[6,tool(raw)]],SOURCE_MODE)
- assert.equal(t.blocks[0].text,SOURCE_PROMPT);assert.equal(t.slots.size,4)
- const x=apply(t,{set:[['seal','fact',['original seal',1],[]],['approval','fact',['approval',2],[6]],['artifact','fact',['artifact',3],[6]],['gate','fact',['gate',4],[6]],['scope','open','Preserve the exact strings.',[1]]]})
+ assert.equal(t.blocks[0].text,MEMBERS_PROMPT);assert.equal(t.slots.size,4)
+ const x=applyMembers(t,{state:[['seal','fact',['original seal',1],[]],['approval','fact',['approval',2],[6]],['artifact','fact',['artifact',3],[6]],['gate','fact',['gate',4],[6]],['scope','open','Preserve the exact strings.',[1]]]})
  assert.equal(x.metrics.selectedSourceSlots,4)
  assert.deepEqual(x.snapshot.objects.find(r=>r[0]==='seal'),['seal','fact',['original seal','Qq  R-2'],[6]])
  assert.deepEqual(x.snapshot.objects.find(r=>r[0]==='approval')[2],['approval','Qq R-2'])
@@ -218,19 +218,75 @@ test('v4 source parts are reversible and independently address similar exact str
  assertCheckpointState({state:x.state,summary:[{type:'text',text:x.text}],authorizationContract:true,nextState:x.nextState})
  const ev=nativeEvidence(x),prior=readObjectSnapshot(ev.session,ev.rows,ev.load,true,SOURCE_MODE)
  const nt=f.turn(prior,[[9,user('Revoke the gate; report only.')],[10,tool('New gate [Gate  B] active.')]],SOURCE_MODE)
- const y=apply(nt,{keep:['seal','approval','artifact'],set:[['gate','fact',['gate',1],[]],['scope','open','Report only; previous gate revoked.',[9]]]})
+ const y=applyMembers(nt,{state:['seal','approval','artifact',['gate','fact',['gate',1],[]],['scope','open','Report only; previous gate revoked.',[9]]]})
  assert.equal(y.metrics.selectedSourceSlots,1);assert.equal(y.metrics.keptFields,3);assert(!y.text.includes('Gate\\u0020\\u0020A'))
  assert.equal(y.state.next.length,0)
 })
-test('v4 exact references cannot be fabricated or rebound and ordinary v2 fields still work without a slot',()=>{
+test('v5 exact references cannot be fabricated or rebound and ordinary v2 fields still work without a slot',()=>{
  const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,SOURCE_MODE),[[2,tool('Ticket SV-86J. Seal [X  Y].')]],SOURCE_MODE)
- assert.throws(()=>apply(t,{set:[['a','fact',['seal',9],[]]]}),/unknown exact source slot/)
- assert.throws(()=>apply(t,{set:[['a','fact',['seal',1],[77]]]}),/unbound object citation/)
- const valid=apply(t,{set:[['a','fact',['seal',1],[]],['b','fact',['ticket','SV-86J'],[2]]]})
+ assert.throws(()=>applyMembers(t,{state:[['a','fact',['seal',9],[]]]}),/unknown exact source slot/)
+ assert.throws(()=>applyMembers(t,{state:[['a','fact',['seal',1],[77]]]}),/unbound object citation/)
+ const valid=applyMembers(t,{state:[['a','fact',['seal',1],[]],['b','fact',['ticket','SV-86J'],[2]]]})
  assert.equal(valid.metrics.selectedSourceSlots,1);assert.deepEqual(valid.snapshot.objects[0][2],['seal','X  Y'])
  t.originals.set(2,tool('Ticket SV-86J. Seal [X Y].'))
- assert.throws(()=>apply(t,{set:[['a','fact',['seal',1],[]]]}),/exact source slot changed/)
+ assert.throws(()=>applyMembers(t,{state:[['a','fact',['seal',1],[]]]}),/exact source slot changed/)
  const other=fixture(),noSlots=other.turn(readObjectSnapshot({},[],()=>null,false,SOURCE_MODE),[[3,tool('Unquoted ticket SV-86J.')]],SOURCE_MODE)
- assert.equal(noSlots.blocks[0].text,FIELD_PROMPT);assert.equal(noSlots.slots.size,0)
- assert.equal(apply(noSlots,{set:[['b','fact',['ticket','SV-86J'],[3]]]}).metrics.selectedSourceSlots,0)
+ assert.equal(noSlots.blocks[0].text,MEMBERS_PROMPT);assert.equal(noSlots.slots.size,0)
+ assert.equal(applyMembers(noSlots,{state:[['b','fact',['ticket','SV-86J'],[3]]]}).metrics.selectedSourceSlots,0)
+})
+
+import {MEMBERS_MODE,MEMBERS_PROMPT} from '../lib/work-object-snapshot.js'
+const applyMembers=(turn,v,auth=audit)=>applyObjectReply(turn,JSON.stringify({state:[],inactive:[],next:'none',...v}),auth,policy)
+test('v5 source text intact, single current membership matches v2 native publication and retires the omitted old member',()=>{
+ const a=fixture(),b=fixture(),source=[[11,user('Inspect north. Preserve the identifiers.')],[16,tool('Seal [Qq  R-2]; approval [Qq R-2]; gate [Gate  A]; verified f.1.')]]
+ const t4=a.turn(readObjectSnapshot({},[],()=>null,false,FIELD_MODE),source,FIELD_MODE)
+ const t5=b.turn(readObjectSnapshot({},[],()=>null,false,MEMBERS_MODE),source,MEMBERS_MODE)
+ const env=JSON.parse(t5.blocks[1].text);assert.equal(t5.blocks[0].text,MEMBERS_PROMPT);assert.deepEqual(env.freshUserSeqs,[11])
+ assert.equal(env.events[1].blocks[0].text,source[1][1].content[0].text)
+ assert.deepEqual(env.events[1].blocks[0].exactValues,[[1,'Qq  R-2'],[2,'Qq R-2'],[3,'Gate  A']])
+ assert.equal(env.events[0].userRequest,true);assert(!('request' in env.events[0]))
+ const rows=[['seal','fact',['seal',1],[]],['approval','fact',['approval',2],[]],['oldGate','fact',['gate',3],[]],['scope','open','Inspect north.',[11]]]
+ const auth=actions=>{assert.deepEqual(actions,[{req:1,authReq:1,text:'Inspect north'}]);return {allow:true,findings:[{req:1,authReq:1,sourceSeq:11,status:'no-cancelled-authorization-proved'}]}}
+ const oldRows=[['seal','fact',['seal','Qq  R-2'],[16]],['approval','fact',['approval','Qq R-2'],[16]],['oldGate','fact',['gate','Gate  A'],[16]],['scope','open','Inspect north.',[11]]]
+ const first4=apply(t4,{set:oldRows,next:[{req:1,authReq:1,text:'Inspect north'}]},auth)
+ const first5=applyMembers(t5,{state:rows,next:[{req:11,authReq:11,text:'Inspect north'}]},auth)
+ assert.deepEqual(first5.snapshot,first4.snapshot);assert.equal(first5.text,first4.text);assert.equal(first5.metrics.selectedSourceSlots,3)
+ const e=nativeEvidence(first5),bound=readObjectSnapshot(e.session,e.rows,e.load,true,MEMBERS_MODE)
+ const changes=[[43,user('Revoke the old gate. Report only.')],[47,tool('Current gate [Gate  B] active.')]]
+ const rows2=[['newGate','fact',['gate',1],[]],['scope','open','Report only; old gate revoked.',[43]]]
+ const out4=apply(a.turn(first4.snapshot,changes,FIELD_MODE),{keep:['seal','approval'],set:[['newGate','fact',['gate','Gate  B'],[47]],rows2[1]],drop:['oldGate']})
+ const turn=b.turn(bound,changes,MEMBERS_MODE)
+ const out5=applyMembers(turn,{state:['seal','approval',...rows2]})
+ assert.deepEqual(out5.snapshot,out4.snapshot);assert.equal(out5.text,out4.text);assert.equal(out5.metrics.retired,1)
+ assert.equal(out5.metrics.keptFields,2);assert.equal(out5.state.next.length,0);assert(!out5.text.includes('Gate\\u0020\\u0020A'))
+ assert.deepEqual(JSON.parse(turn.blocks[1].text).freshUserSeqs,[43])
+ assert(!JSON.parse(turn.blocks[1].text).priorRequests.some(x=>Object.hasOwn(x,'request')))
+ assertCheckpointState({state:out5.state,summary:[{type:'text',text:out5.text}],authorizationContract:true,nextState:out5.nextState})
+})
+test('v5 validates unified request identity and selected membership; no automatic old state, no authorization relaxation',()=>{
+ const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,MEMBERS_MODE),[[12,user('Only report value [A B].')]],MEMBERS_MODE)
+ assert.throws(()=>applyMembers(t,{state:[['bad','fact',['value',9],[]]],inactive:[12]}),/unknown exact source slot/)
+ assert.throws(()=>applyMembers(t,{state:[['a','fact',['value',1],[]]],inactive:[12]}),/invalid inactive user/)
+ assert.throws(()=>applyMembers(t,{state:[],inactive:[1]}),/invalid inactive user/)
+ assert.throws(()=>applyMembers(t,{state:[],next:[{req:1,authReq:1,text:'Read'}]}),/invalid action declaration/)
+ assert.throws(()=>applyMembers(t,{state:[],next:[{req:12,authReq:12,text:'Read'}]},()=>({allow:false,findings:[]})),/authorization/)
+ const x=applyMembers(t,{state:[['scope','open','Only report value.',[12]],['value','fact',['value',1],[]]]})
+ const nt=f.turn(x.snapshot,[[26,user('Discard previous values.')]],MEMBERS_MODE)
+ assert.throws(()=>applyMembers(nt,{state:['value','value'],inactive:[26]}),/repeated id/)
+ assert.throws(()=>applyMembers(nt,{state:['unknown'],inactive:[26]}),/unknown keep/)
+ assert.throws(()=>applyMembers(nt,{state:['value']}),/fresh user not considered/)
+ const y=applyMembers(nt,{state:[],inactive:[26]})
+ assert.equal(y.snapshot.objects.length,0);assert.equal(y.metrics.retired,2);assert.equal(y.state.next.length,0)
+})
+test('v5 remains the same short contract when no lexical slots or slot markup exceeds input limit',()=>{
+ const f=fixture(), p=readObjectSnapshot({},[],()=>null,false,MEMBERS_MODE)
+ const t=f.turn(p,[[4,tool('Unquoted ticket SV-86J.')]],MEMBERS_MODE)
+ assert.equal(t.blocks[0].text,MEMBERS_PROMPT);assert.equal(t.slots.size,0)
+ const r=applyMembers(t,{state:[['ticket','fact',['ticket','SV-86J'],[4]]]})
+ assert.equal(r.snapshot.objects[0][2][1],'SV-86J')
+ const m=tool('Exact span ['+'X'.repeat(300)+']')
+ const withSlots=prepareObjectTurn({rows:[{seq:9,message:m}],prior:p,controls:[],getOriginal:()=>m,softBytes:5000,limit:140000,mode:MEMBERS_MODE})
+ const limit=withSlots.inputBytes-100
+ const fallback=prepareObjectTurn({rows:[{seq:9,message:m}],prior:p,controls:[],getOriginal:()=>m,softBytes:5000,limit,mode:MEMBERS_MODE})
+ assert.equal(fallback.blocks[0].text,MEMBERS_PROMPT);assert.equal(fallback.slots.size,0);assert.equal(JSON.parse(fallback.blocks[1].text).events[0].blocks[0].text,m.content[0].text)
 })
