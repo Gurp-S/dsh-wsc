@@ -322,3 +322,7 @@ npm test
 - 发布说明：[1.2.6](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/release-1.2.6.md) · [1.2.3](https://github.com/Gurp-S/dsh-wsc/blob/main/docs/release-1.2.3.md)。
 
 许可证为 [MIT](https://github.com/Gurp-S/dsh-wsc/blob/main/LICENSE)。
+
+## R334 — explicit object replacement (research only)
+
+The opt-in source-v4 successor keeps the initial assigned-object contract unchanged. Later, a new or changed add row has `from: null` or an explicit prior numeric ref; pure removals provide a prior ref, short reason and available original evidence. The host derives the retired set only from explicit replacement/removal references and allocates new identities as before. No field-name matching, semantic deduplication, implicit source inheritance or automatic repair. Fresh removal evidence may count as considered without becoming retained work state or authorization. The exact-source/slot, successful-receipt, authorization, native publication and whole checkpoint budget checks remain. The 667-test offline suite includes independent same-value roles, explicit old-source correction and conflict/revocation controls. This is a research hypothesis, not a release or measured quality/cost improvement.
