@@ -313,7 +313,7 @@ test('old Next-only authorization is not inherited; a retained user source still
  assert.equal(stopped.state.next.length,0);assert(!stopped.snapshot.sources.some(([n])=>n===10))
 })
 
-import {ASSIGNED_REST_PROMPT,ASSIGNED_GROUPED_REST_PROMPT,groupAssignedPrior,expandAssignedPrior} from '../lib/work-object-snapshot.js'
+import {ASSIGNED_REST_PROMPT,ASSIGNED_GROUPED_REST_PROMPT,ASSIGNED_DENSE_GROUPED_REST_PROMPT,groupAssignedPrior,expandAssignedPrior,denseAssignedPrior} from '../lib/work-object-snapshot.js'
 const rest=(turn,v,auth=audit,opts=policy)=>applyObjectReply(turn,JSON.stringify({retain:'rest',retire:[],add:[],inactive:[],next:'none',...v}),auth,opts)
 const refOf=(turn,label)=>priorRows(turn).find(x=>Array.isArray(x.body)&&x.body[0]===label)?.ref
 const compareRest=(turn,change,auth=audit)=>{
@@ -410,14 +410,14 @@ test('R331 shared-source prior saves view bytes, retains original numeric identi
  assert.equal(t.blocks[0].text,ASSIGNED_PROMPT)
  const x=assign(t,{add:[...Array.from({length:40},(_,i)=>add('fact',['code '+i,i+1],[])),add('open','Report each code.',[1])]}),nt=f.turn(x.snapshot,[[9,user('Change only code 1; continue to report the rest.')],[10,tool('New code 1 [NEXT  X].')]],ASSIGNED_MODE)
  const e=JSON.parse(nt.blocks[1].text),flat=x.snapshot.objects.map(([,lane,body,refs],i)=>({ref:i+1,lane,body,refs}))
- assert.equal(nt.blocks[0].text,ASSIGNED_GROUPED_REST_PROMPT);assert.deepEqual(expandAssignedPrior(e.previousObjects),flat)
- assert(e.previousObjects.some(g=>g.members.length===40&&g.lane==='fact'))
- assert(Buffer.byteLength(JSON.stringify(e.previousObjects))+Buffer.byteLength(ASSIGNED_GROUPED_REST_PROMPT)<Buffer.byteLength(JSON.stringify(flat))+Buffer.byteLength(ASSIGNED_REST_PROMPT))
+ assert.equal(nt.blocks[0].text,ASSIGNED_DENSE_GROUPED_REST_PROMPT);assert.deepEqual(expandAssignedPrior(e.previousObjects),flat)
+ assert(e.previousObjects.some(g=>g.members?.length===40&&g.lane==='fact'))
+ assert(Buffer.byteLength(JSON.stringify(e.previousObjects))+Buffer.byteLength(ASSIGNED_DENSE_GROUPED_REST_PROMPT)<Buffer.byteLength(JSON.stringify(flat))+Buffer.byteLength(ASSIGNED_REST_PROMPT))
  // A smaller prior must not alter the original flat wire's source-slot
  // fallback decision. Both presentations still offer the same original text.
  const limit=Buffer.byteLength(ASSIGNED_REST_PROMPT)+Buffer.byteLength(JSON.stringify({...e,previousObjects:flat}))-1
  const constrained=prepareObjectTurn({rows:[...nt.fresh].map(([seq,message])=>({seq,message})),prior:x.snapshot,controls:f.controls,getOriginal:n=>f.originals.get(n),softBytes:5000,limit,mode:ASSIGNED_MODE})
- assert.equal(constrained.blocks[0].text,ASSIGNED_GROUPED_REST_PROMPT);assert.equal(constrained.slots.size,0)
+ assert.equal(constrained.blocks[0].text,ASSIGNED_DENSE_GROUPED_REST_PROMPT);assert.equal(constrained.slots.size,0)
  assert(JSON.parse(constrained.blocks[1].text).events.some(e=>e.blocks.some(b=>b.text==='New code 1 [NEXT  X].'&&!b.exactValues)))
 
  const y=compareRest(nt,{retire:[refOf(nt,'code 1')],add:[add('fact',['code 1',1],[]),add('open','Change only code 1; continue to report the rest.',[9])]})
@@ -433,4 +433,16 @@ test('R331 no net view benefit uses exact previous flat contract, not extra form
  const x=assign(t,{add:[add('fact',['one',1],[]),add('fact',['two',2],[])]}),nt=f.turn(x.snapshot,[[9,user('Report only.')]],ASSIGNED_MODE)
  assert.equal(nt.blocks[0].text,ASSIGNED_REST_PROMPT)
  assert.deepEqual(JSON.parse(nt.blocks[1].text).previousObjects,x.snapshot.objects.map(([,lane,body,refs],i)=>({ref:i+1,lane,body,refs})))
+})
+
+test('R332 each group must repay its own format explanation; mixed view preserves independent ref/body/source/lane',()=>{
+ const rows=[...Array.from({length:40},(_,i)=>({ref:i+1,lane:'fact',body:['code '+i,'V'+i+'  Z'],refs:[6]})),
+  {ref:41,lane:'fact',body:['requested','X'],refs:[86]},{ref:42,lane:'fact',body:['current key','Y'],refs:[86]},
+  {ref:43,lane:'done',body:['observed','X'],refs:[6]},{ref:44,lane:'open',body:'Current constraint.',refs:[83]}]
+ const v=denseAssignedPrior(rows);assert.deepEqual(expandAssignedPrior(v),rows)
+ assert.equal(v.filter(x=>Array.isArray(x.members)).length,1)
+ assert.equal(v.find(x=>Array.isArray(x.members)).members.length,40)
+ assert.deepEqual(v.find(x=>x.ref===41),rows[40]);assert.deepEqual(v.find(x=>x.ref===42),rows[41])
+ const overhead=Buffer.byteLength(ASSIGNED_DENSE_GROUPED_REST_PROMPT)-Buffer.byteLength(ASSIGNED_REST_PROMPT)
+ for(const g of v.filter(x=>Array.isArray(x.members)))assert(Buffer.byteLength(JSON.stringify(expandAssignedPrior([g])))-Buffer.byteLength(JSON.stringify([g]))>overhead)
 })
