@@ -367,3 +367,23 @@ test('R328 rest has no semantic dedup, explicitly retires changed scope/gate/tar
  const z=compareRest(st,{retire:[JSON.parse(st.blocks[1].text).previousObjects.find(r=>r.lane==='open').ref],add:[add('open','Allow inspection of south now.',[60]),add('done',['south verified',1],[])],next:[{req:60,authReq:60,text:'Inspect south'}]},allowed)
  assert.equal(z.snapshot.actions.length,1);assert(z.snapshot.actions[0].includes('@#60'))
 })
+
+test('R329 clarification is continuation-only; new requested/unverified and prior success are separate source-bound state roles',()=>{
+ const f=fixture(),t=f.turn(readObjectSnapshot({},[],()=>null,false,ASSIGNED_MODE),[[11,user('Report requested and last verified revisions separately.')],[16,tool('Module revision [v.1] requested and verified.')]],ASSIGNED_MODE)
+ assert.equal(t.blocks[0].text,ASSIGNED_PROMPT);assert(!t.blocks[0].text.includes('Equal values in distinct state roles'))
+ const first=assign(t,{add:[add('fact',['requested',1],[]),add('done',['last verified',1],[]),add('open','Report requested and last verified revisions separately.',[11])]})
+ const nt=f.turn(first.snapshot,[[43,user('Request another check.')],[47,tool('Module revision v.2 requested; not verified.')]],ASSIGNED_MODE)
+ const msg=nt.blocks[0].text;assert.equal(msg,ASSIGNED_REST_PROMPT);assert(msg.includes('Equal values in distinct state roles are not duplicates.'));assert(msg.includes('does not by itself supersede a separate last successful observation'))
+ assert.equal(nt.slots.size,0);assert(!JSON.parse(nt.blocks[1].text).events.some(e=>e.blocks.some(b=>b.text?.includes('v.1'))))
+ const prior=first.snapshot.objects.find(x=>x[2]?.[0]==='last verified'),req=refOf(nt,'requested'),verified=refOf(nt,'last verified')
+ const correct=compareRest(nt,{retire:[req],add:[add('fact',['requested','v.2'],[47]),add('open','Request another check.',[43])]})
+ assert.deepEqual(correct.snapshot.objects.find(x=>x[2]?.[0]==='last verified'),prior)
+ assert(correct.snapshot.objects.some(x=>x[2]?.[0]==='requested'&&x[2]?.[1]==='v.2'))
+ // No new program semantic inference. The model must choose the independent
+ // facts; a later explicit scope retirement can still retire an old result.
+ const omitted=rest(nt,{retire:[req,verified],add:[add('fact',['requested','v.2'],[47]),add('open','Request another check.',[43])]})
+ assert(!omitted.snapshot.objects.some(x=>x[2]?.[0]==='last verified'))
+ const revoked=f.turn(correct.snapshot,[[60,user('Retire this entire module from this handover.')]],ASSIGNED_MODE)
+ const retired=rest(revoked,{retire:revoked.prior.objects.map((_,i)=>i+1),add:[add('open','Retire this entire module from this handover.',[60])]})
+ assert(!retired.snapshot.objects.some(x=>Array.isArray(x[2])));assert.equal(retired.snapshot.actions.length,0)
+})
