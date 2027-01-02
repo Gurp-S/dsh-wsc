@@ -206,7 +206,8 @@ import {SOURCE_MODE,ASSIGNED_MODE,ASSIGNED_PROMPT} from '../lib/work-object-snap
 import {annotateSourceSlots} from '../lib/work-source-slots.js'
 const add=(lane,body,refs)=>({lane,body,refs})
 const assign=(turn,v,auth=audit)=>applyObjectReply({...turn,assignedRest:false},JSON.stringify({keep:[],add:[],inactive:[],next:'none',...v}),auth,policy)
-const pick=(turn,labels)=>JSON.parse(turn.blocks[1].text).previousObjects.filter(o=>Array.isArray(o.body)&&labels.includes(o.body[0])).map(o=>o.ref)
+const priorRows=turn=>expandAssignedPrior(JSON.parse(turn.blocks[1].text).previousObjects)
+const pick=(turn,labels)=>priorRows(turn).filter(o=>Array.isArray(o.body)&&labels.includes(o.body[0])).map(o=>o.ref)
 const semantic=s=>s.objects.map(r=>JSON.stringify(r.slice(1))).sort()
 test('v6 exact source slots remain intact and independently address similar strings; new IDs are allocated only by host',()=>{
  const raw='Original seal [Qq  R-2]; approval [Qq R-2]; artifact "Bundle/9  U"; gate「 Gate  A 」.'
@@ -312,9 +313,9 @@ test('old Next-only authorization is not inherited; a retained user source still
  assert.equal(stopped.state.next.length,0);assert(!stopped.snapshot.sources.some(([n])=>n===10))
 })
 
-import {ASSIGNED_REST_PROMPT} from '../lib/work-object-snapshot.js'
+import {ASSIGNED_REST_PROMPT,ASSIGNED_GROUPED_REST_PROMPT,groupAssignedPrior,expandAssignedPrior} from '../lib/work-object-snapshot.js'
 const rest=(turn,v,auth=audit,opts=policy)=>applyObjectReply(turn,JSON.stringify({retain:'rest',retire:[],add:[],inactive:[],next:'none',...v}),auth,opts)
-const refOf=(turn,label)=>JSON.parse(turn.blocks[1].text).previousObjects.find(x=>Array.isArray(x.body)&&x.body[0]===label)?.ref
+const refOf=(turn,label)=>priorRows(turn).find(x=>Array.isArray(x.body)&&x.body[0]===label)?.ref
 const compareRest=(turn,change,auth=audit)=>{
  const out=rest(turn,change,auth),drop=new Set(change.retire??[])
  const keep=turn.prior.objects.map((_,i)=>i+1).filter(n=>!drop.has(n))
@@ -354,7 +355,7 @@ test('R328 rest has no semantic dedup, explicitly retires changed scope/gate/tar
  const auth=()=>({allow:true,findings:[{req:1,authReq:1,sourceSeq:11,status:'no-cancelled-authorization-proved'}]})
  const x=assign(t,{add:[add('fact',['front',1],[]),add('fact',['back',2],[]),add('fact',['gate',3],[]),add('done',['front verified','f.1'],[16]),add('done',['back verified','b.1'],[16]),add('open','Inspect north only; report.',[11])],next:[{req:11,authReq:11,text:'Inspect north'}]},auth)
  const nt=f.turn(x.snapshot,[[43,user('Revoke north inspection and old gate; report only.')],[47,tool('New gate [Gate  B], front requested [X Y]; front f.2 not verified; last verified f.1.')]],ASSIGNED_MODE)
- const scope=JSON.parse(nt.blocks[1].text).previousObjects.find(r=>r.lane==='open').ref
+ const scope=priorRows(nt).find(r=>r.lane==='open').ref
  const retire=[refOf(nt,'front'),refOf(nt,'gate'),scope]
  const y=compareRest(nt,{retire,add:[add('fact',['front',2],[]),add('fact',['gate',1],[]),add('open','Report only; north inspection and old gate revoked.',[43])]})
  assert.equal(y.snapshot.actions.length,0);assert(!y.text.includes('Gate\u0020\u0020A'))
@@ -364,7 +365,7 @@ test('R328 rest has no semantic dedup, explicitly retires changed scope/gate/tar
  const st=f.turn(y.snapshot,[[60,user('Allow inspection of south now.')],[62,tool('South verified [Z Z].')]],ASSIGNED_MODE)
  assert(!JSON.parse(st.blocks[1].text).requestSeqs.includes(11),'retired-only old authorization was resurrected')
  const allowed=()=>({allow:true,findings:[{req:3,authReq:3,sourceSeq:60,status:'no-cancelled-authorization-proved'}]})
- const z=compareRest(st,{retire:[JSON.parse(st.blocks[1].text).previousObjects.find(r=>r.lane==='open').ref],add:[add('open','Allow inspection of south now.',[60]),add('done',['south verified',1],[])],next:[{req:60,authReq:60,text:'Inspect south'}]},allowed)
+ const z=compareRest(st,{retire:[priorRows(st).find(r=>r.lane==='open').ref],add:[add('open','Allow inspection of south now.',[60]),add('done',['south verified',1],[])],next:[{req:60,authReq:60,text:'Inspect south'}]},allowed)
  assert.equal(z.snapshot.actions.length,1);assert(z.snapshot.actions[0].includes('@#60'))
 })
 
@@ -386,4 +387,50 @@ test('R329 clarification is continuation-only; new requested/unverified and prio
  const revoked=f.turn(correct.snapshot,[[60,user('Retire this entire module from this handover.')]],ASSIGNED_MODE)
  const retired=rest(revoked,{retire:revoked.prior.objects.map((_,i)=>i+1),add:[add('open','Retire this entire module from this handover.',[60])]})
  assert(!retired.snapshot.objects.some(x=>Array.isArray(x[2])));assert.equal(retired.snapshot.actions.length,0)
+})
+
+test('R331 grouping is reversible by exact lane/ordered original refs; independent equal values/labels never merge',()=>{
+ const flat=[
+  {ref:1,lane:'fact',body:['first','A  B'],refs:[6]},
+  {ref:2,lane:'fact',body:['second','A  B'],refs:[6]},
+  {ref:3,lane:'done',body:['observed','A  B'],refs:[6]},
+  {ref:4,lane:'open',body:'Report only.',refs:[9,6]},
+  {ref:5,lane:'open',body:'Another independent constraint.',refs:[6,9]},
+  {ref:6,lane:'fact',body:['new fact','Z'],refs:[12]}
+ ]
+ const groups=groupAssignedPrior(flat)
+ assert.equal(groups.length,5);assert.deepEqual(expandAssignedPrior(groups),flat)
+ assert.deepEqual(groups.map(g=>g.lane),['done','open','open','fact','fact'])
+ assert.deepEqual(groups.find(g=>g.lane==='fact'&&g.refs[0]===6).members,flat.slice(0,2).map(({ref,body})=>({ref,body})))
+ assert.deepEqual(groups.filter(g=>g.lane==='open').map(g=>g.refs),[[9,6],[6,9]])
+ assert.deepEqual(groups.filter(g=>g.lane==='fact').map(g=>g.refs),[[12],[6]])
+})
+test('R331 shared-source prior saves view bytes, retains original numeric identities and independent retirement; native state unchanged',()=>{
+ const f=fixture(),p=readObjectSnapshot({},[],()=>null,false,ASSIGNED_MODE),source=Array.from({length:40},(_,i)=>'code '+i+' [V'+i+'  Z]').join('; '),t=f.turn(p,[[1,user('Report each code.')],[2,tool(source)]],ASSIGNED_MODE)
+ assert.equal(t.blocks[0].text,ASSIGNED_PROMPT)
+ const x=assign(t,{add:[...Array.from({length:40},(_,i)=>add('fact',['code '+i,i+1],[])),add('open','Report each code.',[1])]}),nt=f.turn(x.snapshot,[[9,user('Change only code 1; continue to report the rest.')],[10,tool('New code 1 [NEXT  X].')]],ASSIGNED_MODE)
+ const e=JSON.parse(nt.blocks[1].text),flat=x.snapshot.objects.map(([,lane,body,refs],i)=>({ref:i+1,lane,body,refs}))
+ assert.equal(nt.blocks[0].text,ASSIGNED_GROUPED_REST_PROMPT);assert.deepEqual(expandAssignedPrior(e.previousObjects),flat)
+ assert(e.previousObjects.some(g=>g.members.length===40&&g.lane==='fact'))
+ assert(Buffer.byteLength(JSON.stringify(e.previousObjects))+Buffer.byteLength(ASSIGNED_GROUPED_REST_PROMPT)<Buffer.byteLength(JSON.stringify(flat))+Buffer.byteLength(ASSIGNED_REST_PROMPT))
+ // A smaller prior must not alter the original flat wire's source-slot
+ // fallback decision. Both presentations still offer the same original text.
+ const limit=Buffer.byteLength(ASSIGNED_REST_PROMPT)+Buffer.byteLength(JSON.stringify({...e,previousObjects:flat}))-1
+ const constrained=prepareObjectTurn({rows:[...nt.fresh].map(([seq,message])=>({seq,message})),prior:x.snapshot,controls:f.controls,getOriginal:n=>f.originals.get(n),softBytes:5000,limit,mode:ASSIGNED_MODE})
+ assert.equal(constrained.blocks[0].text,ASSIGNED_GROUPED_REST_PROMPT);assert.equal(constrained.slots.size,0)
+ assert(JSON.parse(constrained.blocks[1].text).events.some(e=>e.blocks.some(b=>b.text==='New code 1 [NEXT  X].'&&!b.exactValues)))
+
+ const y=compareRest(nt,{retire:[refOf(nt,'code 1')],add:[add('fact',['code 1',1],[]),add('open','Change only code 1; continue to report the rest.',[9])]})
+ assert(y.snapshot.objects.some(o=>o[2]?.[0]==='code 1'&&o[2][1]==='NEXT  X'))
+ for(const o of x.snapshot.objects.filter(o=>Array.isArray(o[2])&&o[2][0]!=='code 1'))assert.deepEqual(y.snapshot.objects.find(z=>z[0]===o[0]),o)
+ assertCheckpointState({state:y.state,summary:[{type:'text',text:y.text}],authorizationContract:true,nextState:y.nextState})
+ assert.throws(()=>rest(nt,{retire:[999],inactive:[9]}),/unknown retired object ref/)
+ assert.throws(()=>rest(nt,{retire:[],add:[add('fact',['bad','NO_SUCH_SOURCE'],[10]),add('open','Report.',[9])]}),/unsupported exact field value/)
+})
+test('R331 no net view benefit uses exact previous flat contract, not extra format',()=>{
+ const f=fixture(),p=readObjectSnapshot({},[],()=>null,false,ASSIGNED_MODE),t=f.turn(p,[[2,tool('One [A]')],[3,tool('Two [B]')]],ASSIGNED_MODE)
+ assert.equal(t.blocks[0].text,ASSIGNED_PROMPT)
+ const x=assign(t,{add:[add('fact',['one',1],[]),add('fact',['two',2],[])]}),nt=f.turn(x.snapshot,[[9,user('Report only.')]],ASSIGNED_MODE)
+ assert.equal(nt.blocks[0].text,ASSIGNED_REST_PROMPT)
+ assert.deepEqual(JSON.parse(nt.blocks[1].text).previousObjects,x.snapshot.objects.map(([,lane,body,refs],i)=>({ref:i+1,lane,body,refs})))
 })
